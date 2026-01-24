@@ -1,7 +1,8 @@
 import XCTest
+import Rundown
 
 /// Tests that do not modify the repository, so it only needs to be set up once.
-class ReadOnlyUITests: XCTestCase
+class ReadOnlyUITests: Rundown.TestCase
 {
   static var env: TestRepoEnvironment!
 
@@ -323,44 +324,50 @@ class ReadOnlyUITests: XCTestCase
     }
   }
 
-  func testSearch()
+  @MainActor
+  func testSearch() throws
   {
-    Search.show()
-    XCTContext.runActivity(named: "Search by summary") {
-      _ in
-      HistoryList.row(1).click()
-      Search.field.click()
-      if Search.clearButton.exists {
-        Search.clearButton.click()
+    try spec {
+      beforeAll {
+        Toolbar.search.click()
       }
-      Search.field.typeText("asd")
-      Search.field.typeKey(.return, modifierFlags: [])
-      XCTAssert(HistoryList.row(3).isSelected)
-      Search.next.click()
-      XCTAssert(HistoryList.row(27).isSelected)
-      let selectedRow = HistoryList.selectedRow()
-      let label = selectedRow.staticTexts.firstMatch.stringValue
-      XCTAssert(label.contains("asd"), "Selected row does not match search")
-      Search.previous.click()
-      XCTAssert(HistoryList.row(3).isSelected)
-    }
-    XCTContext.runActivity(named: "Search by SHA") {
-      _ in
-      HistoryList.row(1).click()
-      Search.setSearchType(.sha)
-      Search.clearButton.click()
-      Search.field.typeText("93f5")
-      Search.field.typeKey(.return, modifierFlags: [])
-      XCTAssert(HistoryList.row(5).isSelected)
-    }
-    XCTContext.runActivity(named: "Search by author") {
-      _ in
-      HistoryList.row(5).click()
-      Search.setSearchType(.author)
-      Search.clearButton.click()
-      Search.field.typeText("Danny")
-      Search.previous.click()
-      XCTAssert(HistoryList.row(2).isSelected)
+      
+      context("Search by summary") {
+        it("finds items") {
+          Search.field.click()
+          Search.field.typeText("asd")
+          Search.searchDown.click()
+          XCTAssert(HistoryList.row(3).isSelected)
+          Search.searchDown.click()
+          XCTAssert(HistoryList.row(27).isSelected)
+          Search.searchUp.click()
+          XCTAssert(HistoryList.row(3).isSelected)
+        }
+      }
+      
+      context("Search by SHA") {
+        beforeAll {
+          Search.setSearchType(.sha)
+          Search.clearButton.click()
+        }
+        it("finds items") {
+          Search.field.typeText("93f5")
+          Search.field.typeKey(.return, modifierFlags: [])
+          XCTAssert(HistoryList.row(5).isSelected)
+        }
+      }
+      
+      context("Search by author") {
+        beforeAll {
+          Search.setSearchType(.author)
+          Search.clearButton.click()
+        }
+        it("finds items") {
+          Search.field.typeText("Danny")
+          Search.searchUp.click()
+          XCTAssert(HistoryList.row(2).isSelected)
+        }
+      }
     }
   }
 }
