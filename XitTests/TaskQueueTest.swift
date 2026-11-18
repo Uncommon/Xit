@@ -1,75 +1,91 @@
 import Combine
-import XCTest
+import Foundation
+import RundownSwiftTesting
+import Synchronization
+import Testing
 @testable import Xit
 
-final class TaskQueueTest: XCTestCase
+private enum TaskQueueScope
 {
-  private func runOnMainThread<T>(_ block: @escaping () throws -> T) throws -> T
+  @TaskLocal static var queue: TaskQueue?
+}
+
+struct TaskQueueTest: SwiftTestingSuite
+{
+  @Test
+  func taskQueue() async throws
   {
-    if Thread.isMainThread {
-      return try block()
-    }
-    else {
-      return try DispatchQueue.main.sync(execute: block)
-    }
-  }
+    try await spec("Task queue") {
+      context("while running work", .concurrent) {
+        aroundEach("provide an isolated queue") { run in
+          let queue = TaskQueue(id: UUID().uuidString)
 
-  func testTaskQueueBusyPublisherTransitionsTrueFalse()
-  {
-    let queue = TaskQueue(id: "TaskQueueTest.busyPublisher")
-    let transitioned = expectation(description: "busy transitions")
-    let stateQueue = DispatchQueue(label: "TaskQueueTest.state")
-    var states: [Bool] = []
-    var fulfilled = false
+          defer {
+            queue.wait()
+            queue.shutDown()
+          }
 
-    let sink = queue.busyPublisher.sink {
-      state in
-      stateQueue.sync {
-        states.append(state)
-        guard !fulfilled else { return }
+          try await TaskQueueScope.$queue.withValue(queue) {
+            try await run()
+          }
+        }
 
-        if let firstBusy = states.firstIndex(of: true),
-           let lastIdle = states.lastIndex(of: false),
-           lastIdle > firstBusy {
-          fulfilled = true
-          transitioned.fulfill()
+        for asynchronous in [false, true] {
+          let kind = asynchronous ? "async" : "sync"
+
+          it("publishes busy then idle for \(kind) work") {
+            let queue = try #require(TaskQueueScope.queue)
+            let states = Mutex<[Bool]>([])
+            let sink = queue.busyPublisher.sink { state in
+              states.withLock { $0.append(state) }
+            }
+
+            defer { sink.cancel() }
+
+            // Both entry points must be submitted before waiting on the queue.
+            await MainActor.run {
+              if asynchronous {
+                queue.executeAsync {}
+              }
+              else {
+                queue.executeOffMainThread {}
+              }
+            }
+            await Task.detached { queue.wait() }.value
+
+            let captured = states.withLock { $0 }
+            let firstBusy = try #require(captured.firstIndex(of: true))
+            let lastIdle = try #require(captured.lastIndex(of: false))
+
+            #expect(lastIdle > firstBusy)
+          }
         }
       }
-    }
 
-    queue.executeAsync {
-      try? await Task.sleep(nanoseconds: 30_000_000)
-    }
+      context("after shutdown") {
+        it("rejects synchronous work submitted from the main thread") {
+          let queue = TaskQueue(id: UUID().uuidString)
 
-    wait(for: [transitioned], timeout: 2.0)
-    queue.wait()
-    sink.cancel()
+          queue.shutDown()
+          _ = await MainActor.run {
+            #expect(throws: TaskQueue.Error.self) {
+              try queue.syncOffMainThread { 1 }
+            }
+          }
+        }
 
-    let captured = stateQueue.sync { states }
-    let firstBusy = captured.firstIndex(of: true)
-    let lastIdle = captured.lastIndex(of: false)
+        it("does not execute newly submitted async work") {
+          let queue = TaskQueue(id: UUID().uuidString)
+          let executed = Mutex(false)
 
-    XCTAssertNotNil(firstBusy)
-    XCTAssertNotNil(lastIdle)
-    if let firstBusy, let lastIdle {
-      XCTAssertGreaterThan(lastIdle, firstBusy)
-    }
-  }
+          queue.shutDown()
+          queue.executeAsync {
+            executed.withLock { $0 = true }
+          }
+          await Task.detached { queue.wait() }.value
 
-  func testTaskQueueSyncOffMainThreadThrowsAfterShutdown()
-  {
-    let queue = TaskQueue(id: "TaskQueueTest.syncOffMainThread")
-
-    queue.shutDown()
-
-    XCTAssertThrowsError(try runOnMainThread {
-      try queue.syncOffMainThread { 1 }
-    }) {
-      error in
-      guard case TaskQueue.Error.queueShutDown = error
-      else {
-        XCTFail("Unexpected error: \(error)")
-        return
+          #expect(!executed.withLock { $0 })
+        }
       }
     }
   }

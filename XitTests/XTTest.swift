@@ -2,9 +2,10 @@ import Foundation
 @testable import Xit
 
 #if canImport(XCTest)
+import Rundown
 import XCTest
 
-open class XTTest: XCTestCase
+open class XTTest: Rundown.TestCase
 {
   public var repoPath: String!
   public var remoteRepoPath: String!
