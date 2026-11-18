@@ -1,157 +1,153 @@
+import Rundown
 import XCTest
 @testable import Xit
 
-final class PathTreeTest: XCTestCase
+final class PathTreeTest: Rundown.TestCase
 {
-  func testFlat() throws
+  @MainActor
+  func testHierarchy() throws
   {
-    let nodes = ["first", "second"]
-    let items = PathTreeNode.makeHierarchy(from: nodes)
+    try spec("Path hierarchy") {
+      context("without folders") {
+        it("keeps each item as a leaf") {
+          let items = PathTreeNode.makeHierarchy(from: ["first", "second"])
 
-    XCTAssertEqual(items, [
-      .leaf("first"),
-      .leaf("second"),
-    ])
-  }
+          XCTAssertEqual(items, [.leaf("first"), .leaf("second")])
+        }
+      }
 
-  func testOneFolder()
-  {
-    let nodes = ["folder/item"]
-    let items = PathTreeNode.makeHierarchy(from: nodes)
+      context("without explicit folders") {
+        it("creates a virtual parent") {
+          let items = PathTreeNode.makeHierarchy(from: ["folder/item"])
 
-    print(items.printed())
-    XCTAssertEqual(items, [
-      .node(path: "folder", children: [.leaf("folder/item")]),
-    ])
-  }
+          XCTAssertEqual(items, [
+            .node(path: "folder", children: [.leaf("folder/item")]),
+          ])
+          XCTAssertNil(items.first?.item)
+        }
 
-  func testLevel2Folder()
-  {
-    let nodes = ["folder1/folder2/item"]
-    let items = PathTreeNode.makeHierarchy(from: nodes)
+        context("with nested paths") {
+          it("creates every missing ancestor") {
+            let items = PathTreeNode.makeHierarchy(from: ["folder1/folder2/item"])
 
-    print(items.printed())
-    XCTAssertEqual(items, [
-      .node(path: "folder1", children: [
-        .node(path: "folder1/folder2", children: [
-          .leaf("folder1/folder2/item"),
-        ]),
-      ]),
-    ])
-  }
+            XCTAssertEqual(items, [
+              .node(path: "folder1", children: [
+                .node(path: "folder1/folder2", children: [
+                  .leaf("folder1/folder2/item"),
+                ]),
+              ]),
+            ])
+            XCTAssertNil(items.first?.item)
+            XCTAssertNil(items.first?.children?.first?.item)
+          }
+        }
 
-  func testLevel2FolderAsItems()
-  {
-    let nodes = [
-      "folder1",
-      "folder1/folder2",
-      "folder1/folder2/item",
-    ]
-    let items = PathTreeNode.makeHierarchy(from: nodes)
+        context("with siblings inside and outside a folder") {
+          it("groups children under one parent and keeps the other leaf") {
+            let nodes = ["folder/item1", "folder/item2", "other"]
+            let items = PathTreeNode.makeHierarchy(from: nodes)
 
-    print(items.printed())
-    XCTAssertEqual(items, [
-      .node(item: "folder1", children: [
-        .node(item: "folder1/folder2", children: [
-          .leaf("folder1/folder2/item"),
-        ]),
-      ]),
-    ])
-  }
+            XCTAssertEqual(items, [
+              .node(path: "folder", children: [
+                .leaf("folder/item1"),
+                .leaf("folder/item2"),
+              ]),
+              .leaf("other"),
+            ])
+          }
+        }
+      }
 
-  func testItemIsFolder()
-  {
-    let nodes = ["folder", "folder/item", "other"]
-    let items = PathTreeNode.makeHierarchy(from: nodes)
+      context("with explicit folder") {
+        it("preserves the item on the parent node") {
+          let nodes = ["folder", "folder/item", "other"]
+          let items = PathTreeNode.makeHierarchy(from: nodes)
 
-    print(items.printed())
-    XCTAssertEqual(items, [
-      .node(item: "folder", children: [
-        .leaf("folder/item")]
-      ),
-      .leaf("other")
-    ])
-  }
+          XCTAssertEqual(items, [
+            .node(item: "folder", children: [.leaf("folder/item")]),
+            .leaf("other"),
+          ])
+          XCTAssertEqual(items.first?.item, "folder")
+        }
 
-  func testTwoSubItems()
-  {
-    let nodes = ["folder/item1", "folder/item2", "other"]
-    let items = PathTreeNode.makeHierarchy(from: nodes)
+        context("with explicit nested folders") {
+          it("preserves the item at every level") {
+            let nodes = ["folder1", "folder1/folder2", "folder1/folder2/item"]
+            let items = PathTreeNode.makeHierarchy(from: nodes)
 
-    print(items.printed())
-    XCTAssertEqual(items, [
-      .node(path: "folder", children: [
-        .leaf("folder/item1"),
-        .leaf("folder/item2"),
-      ]),
-      .leaf("other")
-    ])
-  }
-  
-  func testSingeAndSubWithPrefx()
-  {
-    let nodes = ["refs/heads/main1", "refs/heads/work/things1"]
-    let items = PathTreeNode.makeHierarchy(from: nodes, prefix: "refs/heads/")
+            XCTAssertEqual(items, [
+              .node(item: "folder1", children: [
+                .node(item: "folder1/folder2", children: [
+                  .leaf("folder1/folder2/item"),
+                ]),
+              ]),
+            ])
+            XCTAssertEqual(items.first?.item, "folder1")
+            XCTAssertEqual(items.first?.children?.first?.item, "folder1/folder2")
+          }
+        }
+      }
 
-    print(items.printed())
-    XCTAssertEqual(items, [
-      .leaf("refs/heads/main1"),
-      .node(item: "refs/heads/work", children: [
-        .leaf("refs/heads/work/things1")
-      ])
-    ])
-  }
+      context("with refs prefix") {
+        it("omits the namespace ancestors but keeps full item paths") {
+          let nodes = ["refs/heads/main1", "refs/heads/work/things1"]
+          let items = PathTreeNode.makeHierarchy(from: nodes, prefix: "refs/heads/")
 
-  func testFilter()
-  {
-    let data: [(nodes: [String], filter: String, expected: [String])] = [
-      (["item"], "i", ["item"]),
-      (["item"], "x", []),
-      (["first", "second"], "nd", ["second"]),
-      (["folder/item"], "i", ["folder/item"]),
-      (["folder/item"], "x", []),
-      (["folder", "folder/item"], "f", ["folder"]),
-      (["folder", "folder/item"], "i", ["folder/item"]),
-      (["folder/folder/item"], "i", ["folder/folder/item"]),
-      (["folder/folder/item"], "x", []),
-      (["folder/group/item"], "gr", []),
-    ]
-
-    for testCase in data {
-      let items = PathTreeNode.makeHierarchy(from: testCase.nodes)
-      let filtered = items.filtered(with: testCase.filter)
-      let expectedNodes = PathTreeNode.makeHierarchy(from: testCase.expected)
-
-      XCTAssertEqual(filtered, expectedNodes)
+          XCTAssertEqual(items, [
+            .leaf("refs/heads/main1"),
+            .node(path: "refs/heads/work", children: [
+              .leaf("refs/heads/work/things1"),
+            ]),
+          ])
+          XCTAssertNil(items.last?.item)
+        }
+      }
     }
   }
-}
 
-extension PathTreeNode
-{
-  func printed(indent: Int) -> String
+  @MainActor
+  func testFilter() throws
   {
-    let name: String
-    switch self {
-      case .leaf(let item):
-        name = "- " + item.treeNodePath.lastPathComponent
-      case .node(.virtual(let path), let children):
-        name = "+ " + path.lastPathComponent + "\n" +
-               children.printed(indent: indent + 1)
-      case .node(.item(let item), let children):
-        name = "* " + item.treeNodePath.lastPathComponent + "\n" +
-               children.printed(indent: indent + 1)
+    let scenarios: [(name: String, nodes: [String],
+                     queries: [(filter: String, expected: [String])])] = [
+      ("with one leaf", ["item"], [
+        ("i", ["item"]),
+        ("x", []),
+      ]),
+      ("with sibling leaves", ["first", "second"], [
+        ("nd", ["second"]),
+      ]),
+      ("with a virtual parent", ["folder/item"], [
+        ("i", ["folder/item"]),
+        ("x", []),
+      ]),
+      ("with a parent that is also an item", ["folder", "folder/item"], [
+        ("f", ["folder"]),
+        ("i", ["folder/item"]),
+      ]),
+      ("with nested virtual parents", ["folder/folder/item"], [
+        ("i", ["folder/folder/item"]),
+        ("x", []),
+      ]),
+      ("with a matching virtual folder name", ["folder/group/item"], [
+        ("gr", []),
+      ]),
+    ]
+
+    try spec("Path filtering") {
+      for scenario in scenarios {
+        context(scenario.name) {
+          for query in scenario.queries {
+            it("returns \(query.expected) for filter '\(query.filter)'") {
+              let items = PathTreeNode.makeHierarchy(from: scenario.nodes)
+              let filtered = items.filtered(with: query.filter)
+              let expected = PathTreeNode.makeHierarchy(from: query.expected)
+
+              XCTAssertEqual(filtered, expected)
+            }
+          }
+        }
+      }
     }
-    return String(repeating: "  ", count: indent) + name
-  }
-}
-
-extension Array
-{
-  func printed<T>(indent: Int = 0) -> String where Element == PathTreeNode<T>
-  {
-    map {
-      $0.printed(indent: indent)
-    }.joined(separator: "\n")
   }
 }
