@@ -140,7 +140,7 @@ final class HistoryTableController: NSViewController,
         })
       }
       
-      DispatchQueue.global(qos: .utility).async {
+      DispatchQueue.global(qos: .userInitiated).async {
         // Get off the queue thread, but run this as a queue task so that
         // progress will be displayed.
         queue?.executeTask {

@@ -324,47 +324,42 @@ class ReadOnlyUITests: Rundown.TestCase
     }
   }
 
-  @MainActor
   func testSearch() throws
   {
-    try spec {
-      beforeAll {
-        Toolbar.search.click()
-      }
-      
-      context("Search by summary") {
-        it("finds items") {
+    try spec { @MainActor in
+      context("search by summary") { @MainActor in
+        it("finds items") { @MainActor in
           Search.field.click()
           Search.field.typeText("asd")
-          Search.searchDown.click()
+          Search.next.click()
           XCTAssert(HistoryList.row(3).isSelected)
-          Search.searchDown.click()
+          Search.next.click()
           XCTAssert(HistoryList.row(27).isSelected)
-          Search.searchUp.click()
+          Search.previous.click()
           XCTAssert(HistoryList.row(3).isSelected)
         }
       }
       
-      context("Search by SHA") {
-        beforeAll {
+      context("search by SHA") { @MainActor in
+        beforeAll { @MainActor in
           Search.setSearchType(.sha)
           Search.clearButton.click()
         }
-        it("finds items") {
+        it("finds items") { @MainActor in
           Search.field.typeText("93f5")
-          Search.field.typeKey(.return, modifierFlags: [])
+          Search.previous.click()
           XCTAssert(HistoryList.row(5).isSelected)
         }
       }
       
-      context("Search by author") {
-        beforeAll {
+      context("search by author") { @MainActor in
+        beforeAll { @MainActor in
           Search.setSearchType(.author)
           Search.clearButton.click()
         }
-        it("finds items") {
+        it("finds items") { @MainActor in
           Search.field.typeText("Danny")
-          Search.searchUp.click()
+          Search.previous.click()
           XCTAssert(HistoryList.row(2).isSelected)
         }
       }
