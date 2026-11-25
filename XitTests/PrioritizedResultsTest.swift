@@ -13,62 +13,73 @@ struct PrioritizedResultsTest: MainActorSwiftTestingSuite
     case third
   }
 
+  private func resultsFixture(
+      _ prepare: @escaping @Sendable (inout ProritizedResults<OrderedChecks>) -> Void
+        = { _ in })
+    -> Fixture<ProritizedResults<OrderedChecks>>
+  {
+    Fixture {
+      var results = ProritizedResults<OrderedChecks>()
+
+      prepare(&results)
+      return results
+    }
+  }
+
   @Test
   func priorityOrder() throws
   {
-    var results = ProritizedResults<OrderedChecks>()
     let firstFailure = NSError(domain: "PrioritizedResultsTest", code: 1)
     let secondFailure = NSError(domain: "PrioritizedResultsTest", code: 2)
 
     try spec("Prioritized results") {
-      // Each direct child is a scenario. Nested contexts deliberately advance
-      // that scenario's state; the examples themselves only inspect it.
-      beforeEach("start a fresh scenario") {
-        results = ProritizedResults<OrderedChecks>()
-      }
-
       context("with no completed checks") {
-        it("has no error to report") {
+        let checks = resultsFixture()
+
+        it("has no error to report", using: checks) { results in
           #expect(results.firstError == nil)
         }
 
-        it("has not succeeded") {
+        it("has not succeeded", using: checks) { results in
           #expect(!results.allSucceeded)
         }
       }
 
       context("when the second check fails before the first completes") {
-        beforeAll {
-          results.second = Result<Void, NSError>.failure(secondFailure)
+        let checks = resultsFixture {
+          $0.second = Result<Void, NSError>.failure(secondFailure)
         }
 
-        it("withholds the later error") {
+        it("withholds the later error", using: checks) { results in
           #expect(results.firstError == nil)
         }
 
-        it("has not succeeded") {
+        it("has not succeeded", using: checks) { results in
           #expect(!results.allSucceeded)
         }
 
         context("after the first check succeeds") {
-          beforeAll {
-            results.first = Result<Void, NSError>.success(())
+          let checks = resultsFixture {
+            $0.second = Result<Void, NSError>.failure(secondFailure)
+            $0.first = Result<Void, NSError>.success(())
           }
 
-          it("reports the second check's error") {
+          it("reports the second check's error", using: checks) { results in
             #expect((results.firstError as NSError?)?.code == secondFailure.code)
           }
 
           context("when the first check subsequently fails") {
-            beforeAll {
-              results.first = Result<Void, NSError>.failure(firstFailure)
+            let checks = resultsFixture {
+              $0.second = Result<Void, NSError>.failure(secondFailure)
+              $0.first = Result<Void, NSError>.success(())
+              $0.first = Result<Void, NSError>.failure(firstFailure)
             }
 
-            it("gives the earlier error priority") {
+            it("gives the earlier error priority", using: checks) { results in
               #expect((results.firstError as NSError?)?.code == firstFailure.code)
             }
 
-            it("has not succeeded") {
+            it("has not succeeded", using: checks) { results in
               #expect(!results.allSucceeded)
             }
           }
@@ -76,17 +87,20 @@ struct PrioritizedResultsTest: MainActorSwiftTestingSuite
       }
 
       context("when every check succeeds") {
-        beforeAll {
-          results.first = Result<Void, NSError>.success(())
-          results.second = Result<Void, NSError>.success(())
-          results.third = Result<Void, NSError>.success(())
+        let checks = resultsFixture {
+          $0.second = Result<Void, NSError>.failure(secondFailure)
+          $0.first = Result<Void, NSError>.success(())
+          $0.first = Result<Void, NSError>.failure(firstFailure)
+          $0.first = Result<Void, NSError>.success(())
+          $0.second = Result<Void, NSError>.success(())
+          $0.third = Result<Void, NSError>.success(())
         }
 
-        it("has succeeded") {
+        it("has succeeded", using: checks) { results in
           #expect(results.allSucceeded)
         }
 
-        it("has no error to report") {
+        it("has no error to report", using: checks) { results in
           #expect(results.firstError == nil)
         }
       }

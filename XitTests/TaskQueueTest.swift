@@ -5,36 +5,27 @@ import Synchronization
 import Testing
 @testable import Xit
 
-private enum TaskQueueScope
-{
-  @TaskLocal static var queue: TaskQueue?
-}
-
 struct TaskQueueTest: SwiftTestingSuite
 {
   @Test
   func taskQueue() async throws
   {
+    let queues = AsyncFixture {
+      TaskQueue(id: UUID().uuidString)
+    } cleanup: { queue in
+      await Task.detached {
+        queue.wait()
+        queue.shutDown()
+      }.value
+    }
+
     try await spec("Task queue") {
       context("while running work", .concurrent) {
-        aroundEach("provide an isolated queue") { run in
-          let queue = TaskQueue(id: UUID().uuidString)
-
-          defer {
-            queue.wait()
-            queue.shutDown()
-          }
-
-          try await TaskQueueScope.$queue.withValue(queue) {
-            try await run()
-          }
-        }
-
         for asynchronous in [false, true] {
           let kind = asynchronous ? "async" : "sync"
 
-          it("publishes busy then idle for \(kind) work") {
-            let queue = try #require(TaskQueueScope.queue)
+          it("publishes busy then idle for \(kind) work",
+             using: queues) { queue in
             let states = Mutex<[Bool]>([])
             let sink = queue.busyPublisher.sink { state in
               states.withLock { $0.append(state) }
@@ -63,9 +54,8 @@ struct TaskQueueTest: SwiftTestingSuite
       }
 
       context("after shutdown") {
-        it("rejects synchronous work submitted from the main thread") {
-          let queue = TaskQueue(id: UUID().uuidString)
-
+        it("rejects synchronous work submitted from the main thread",
+           using: queues) { queue in
           queue.shutDown()
           _ = await MainActor.run {
             #expect(throws: TaskQueue.Error.self) {
@@ -74,8 +64,8 @@ struct TaskQueueTest: SwiftTestingSuite
           }
         }
 
-        it("does not execute newly submitted async work") {
-          let queue = TaskQueue(id: UUID().uuidString)
+        it("does not execute newly submitted async work",
+           using: queues) { queue in
           let executed = Mutex(false)
 
           queue.shutDown()

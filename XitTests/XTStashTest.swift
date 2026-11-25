@@ -14,12 +14,13 @@ final class XTStashTest: XTTest
   @MainActor
   func testChanges() throws
   {
-    var stash: GitStash!
+    let stashes = MainActorFixture {
+      GitStash(repo: self.repository, index: 0, message: "stash 0")
+    }
 
     try spec("Stashed text changes") {
       beforeAll("save staged, modified, and untracked files") {
         try self.makeStash()
-        stash = GitStash(repo: self.repository, index: 0, message: "stash 0")
       }
 
       context("in the working directory") {
@@ -32,7 +33,7 @@ final class XTStashTest: XTTest
       }
 
       context("in the saved index") {
-        it("contains the staged addition") {
+        it("contains the staged addition", using: stashes) { stash in
           let changes = stash.indexChanges()
 
           XCTAssertEqual(changes.count, 1)
@@ -44,7 +45,8 @@ final class XTStashTest: XTTest
       }
 
       context("in the saved workspace") {
-        it("contains the modified and untracked files") {
+        it("contains the modified and untracked files",
+           using: stashes) { stash in
           let changes = stash.workspaceChanges()
 
           XCTAssertEqual(changes.count, 2)
@@ -57,7 +59,7 @@ final class XTStashTest: XTTest
           XCTAssertEqual(untracked.status, DeltaStatus.added)
         }
 
-        it("retains the original committed blob") {
+        it("retains the original committed blob", using: stashes) { stash in
           XCTAssertNotNil(stash.headBlobForPath(TestFileName.file1.rawValue))
         }
       }
@@ -69,7 +71,8 @@ final class XTStashTest: XTTest
           (.added, true, 0),
         ] {
           context("for \(staged ? "staged" : "unstaged") \(file.rawValue)") {
-            it("contains one added line and \(deletedLines) deleted lines") {
+            it("contains one added line and \(deletedLines) deleted lines",
+               using: stashes) { stash in
               let result = staged
                 ? stash.stagedDiffForFile(file.rawValue)
                 : stash.unstagedDiffForFile(file.rawValue)
@@ -89,8 +92,12 @@ final class XTStashTest: XTTest
   func testBinaryDiff() throws
   {
     let imageName = TestFileName.tiff
-    var stash: GitStash!
-    var selection: StashSelection!
+    let stashes = MainActorFixture {
+      GitStash(repo: self.repository, index: 0, message: "stash 0")
+    }
+    let selections = MainActorFixture {
+      StashSelection(repository: self.repository, index: 0)
+    }
 
     try spec("Stashed binary changes") {
       beforeAll("save an image") {
@@ -99,13 +106,11 @@ final class XTStashTest: XTTest
           Stage(imageName)
           SaveStash()
         }
-        stash = GitStash(repo: self.repository, index: 0, message: "stash 0")
-        selection = StashSelection(repository: self.repository, index: 0)
       }
 
       for staged in [true, false] {
         context("for \(staged ? "staged" : "unstaged") changes") {
-          it("reports a binary diff from GitStash") {
+          it("reports a binary diff from GitStash", using: stashes) { stash in
             let result = staged
               ? stash.stagedDiffForFile(imageName.rawValue)
               : stash.unstagedDiffForFile(imageName.rawValue)
@@ -113,7 +118,8 @@ final class XTStashTest: XTTest
             XCTAssertEqual(try XCTUnwrap(result), .binary)
           }
 
-          it("reports a binary diff from StashSelection") {
+          it("reports a binary diff from StashSelection",
+             using: selections) { selection in
             let files = staged ? selection.fileList : selection.unstagedFileList
 
             XCTAssertEqual(try XCTUnwrap(files.diffForFile(imageName.rawValue)),

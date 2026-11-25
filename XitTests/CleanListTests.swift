@@ -60,17 +60,17 @@ final class CleanListTests: Rundown.TestCase
 {
   func testPasteboardWriters() throws
   {
-    var fixture: CleanListFixture!
-
     try spec("Clean list pasteboard writers") {
       context("with an empty list") {
-        beforeEach {
-          fixture = CleanListFixture()
+        let list = MainActorFixture {
+          let fixture = CleanListFixture()
+
           fixture.model.items = []
+          return fixture
         }
 
         for row in [-1, 0] {
-          it("returns nil for row \(row)") {
+          it("returns nil for row \(row)", using: list) { fixture in
             XCTAssertNil(fixture.coordinator.tableView(
               fixture.tableView, pasteboardWriterForRow: row))
           }
@@ -82,13 +82,16 @@ final class CleanListTests: Rundown.TestCase
         ("showing only ignored files", CleanMode.ignored, ["ignored.log"]),
       ] {
         context(name) {
-          beforeEach {
-            fixture = CleanListFixture()
+          let list = MainActorFixture {
+            let fixture = CleanListFixture()
+
             fixture.model.mode = mode
+            return fixture
           }
 
           for (row, path) in paths.enumerated() {
-            it("writes the file URL for \(path) at row \(row)") {
+            it("writes the file URL for \(path) at row \(row)",
+               using: list) { fixture in
               let writer = fixture.coordinator.tableView(
                 fixture.tableView, pasteboardWriterForRow: row)
 
@@ -98,7 +101,8 @@ final class CleanListTests: Rundown.TestCase
           }
 
           for row in [-1, paths.count] {
-            it("returns nil for out-of-bounds row \(row)") {
+            it("returns nil for out-of-bounds row \(row)",
+               using: list) { fixture in
               XCTAssertNil(fixture.coordinator.tableView(
                 fixture.tableView, pasteboardWriterForRow: row))
             }
@@ -110,23 +114,24 @@ final class CleanListTests: Rundown.TestCase
 
   func testDragging() throws
   {
-    var fixture: CleanListFixture!
-
     try spec("Clean list dragging") {
       describe("beginning a drag") {
         context("with another row already selected") {
-          beforeEach {
-            fixture = CleanListFixture()
+          let list = MainActorFixture {
+            let fixture = CleanListFixture()
+
             fixture.tableView.allowsMultipleSelection = true
             fixture.tableView.addTableColumn(.init(identifier: .init("file")))
             fixture.tableView.dataSource = fixture.coordinator
             fixture.tableView.delegate = fixture.coordinator
             fixture.tableView.reloadData()
             fixture.tableView.selectRowIndexes([0], byExtendingSelection: false)
+            return fixture
           }
 
           for rows: IndexSet in [[1], [0, 1]] {
-            it("replaces the selection with dragged rows \(Array(rows))") {
+            it("replaces the selection with dragged rows \(Array(rows))",
+               using: list) { fixture in
               XCTAssertEqual(fixture.tableView.numberOfRows, 2)
               XCTAssertEqual(fixture.tableView.selectedRowIndexes, IndexSet([0]))
 
@@ -143,12 +148,15 @@ final class CleanListTests: Rundown.TestCase
 
       describe("ending a drag") {
         context("after moving files") {
-          beforeEach {
-            fixture = CleanListFixture()
+          let list = MainActorFixture {
+            let fixture = CleanListFixture()
+
             fixture.selection = ["foo.txt"]
+            return fixture
           }
 
-          it("clears the selection and refreshes the list") {
+          it("clears the selection and refreshes the list",
+             using: list) { fixture in
             let refresh = self.expectation(description: "refresh called")
 
             fixture.delegate.onRefresh = {
