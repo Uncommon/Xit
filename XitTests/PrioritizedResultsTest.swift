@@ -45,17 +45,19 @@ struct PrioritizedResultsTest: MainActorSwiftTestingSuite
         }
       }
 
-      context("when the second check fails before the first completes") {
-        let checks = resultsFixture {
-          $0.second = Result<Void, NSError>.failure(secondFailure)
-        }
+      context("when the second check has failed") {
+        context("while the first check is incomplete") {
+          let checks = resultsFixture {
+            $0.second = Result<Void, NSError>.failure(secondFailure)
+          }
 
-        it("withholds the later error", using: checks) { results in
-          #expect(results.firstError == nil)
-        }
+          it("withholds the later error", using: checks) { results in
+            #expect(results.firstError == nil)
+          }
 
-        it("has not succeeded", using: checks) { results in
-          #expect(!results.allSucceeded)
+          it("has not succeeded", using: checks) { results in
+            #expect(!results.allSucceeded)
+          }
         }
 
         context("after the first check succeeds") {
@@ -67,21 +69,21 @@ struct PrioritizedResultsTest: MainActorSwiftTestingSuite
           it("reports the second check's error", using: checks) { results in
             #expect((results.firstError as NSError?)?.code == secondFailure.code)
           }
+        }
 
-          context("when the first check subsequently fails") {
-            let checks = resultsFixture {
-              $0.second = Result<Void, NSError>.failure(secondFailure)
-              $0.first = Result<Void, NSError>.success(())
-              $0.first = Result<Void, NSError>.failure(firstFailure)
-            }
+        context("when the first check's success is replaced by failure") {
+          let checks = resultsFixture {
+            $0.second = Result<Void, NSError>.failure(secondFailure)
+            $0.first = Result<Void, NSError>.success(())
+            $0.first = Result<Void, NSError>.failure(firstFailure)
+          }
 
-            it("gives the earlier error priority", using: checks) { results in
-              #expect((results.firstError as NSError?)?.code == firstFailure.code)
-            }
+          it("gives the earlier error priority", using: checks) { results in
+            #expect((results.firstError as NSError?)?.code == firstFailure.code)
+          }
 
-            it("has not succeeded", using: checks) { results in
-              #expect(!results.allSucceeded)
-            }
+          it("has not succeeded", using: checks) { results in
+            #expect(!results.allSucceeded)
           }
         }
       }
