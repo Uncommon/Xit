@@ -1,65 +1,61 @@
+import Rundown
 import XCTest
 @testable import Xit
 
-final class ConfigTest: XCTestCase
+final class ConfigTest: Rundown.TestCase
 {
-  func testString() throws
+  @MainActor
+  func testValues() throws
   {
-    let config = DictionaryConfig()
-    let key1 = "key1"
-    let key2 = "key2"
-    let value1 = "value1"
-    let value2 = "value2"
-
-    config.set(value: value1, for: key1)
-    config[key2] = value2
-    XCTAssertEqual(config[key1], value1)
-    XCTAssertEqual(config[key2], value2)
-
-    let stringValue1: String? = config.value(for: key1)
-    let stringValue2: String? = config.value(for: key2)
-
-    XCTAssertEqual(stringValue1, value1)
-    XCTAssertEqual(stringValue2, value2)
+    try spec("Dictionary configuration") {
+      valueExamples("with strings", values: ("value1", "value2"),
+                    read: { $0[$1] }, write: { $0[$1] = $2 })
+      valueExamples("with integers", values: (1, 2),
+                    read: { $0[$1] }, write: { $0[$1] = $2 })
+      valueExamples("with booleans", values: (true, false),
+                    read: { $0[$1] }, write: { $0[$1] = $2 })
+    }
   }
 
-  func testInt() throws
+  @MainActor
+  private func valueExamples<Value: ConfigValueType>(
+      _ name: String, values: (Value, Value),
+      read: @escaping @MainActor (DictionaryConfig, String) -> Value?,
+      write: @escaping @MainActor (DictionaryConfig, String, Value) -> Void)
+    -> ExampleGroup<SyncMainCall>
   {
-    let config = DictionaryConfig()
-    let key1 = "key1"
-    let key2 = "key2"
-    let value1 = 1
-    let value2 = 2
+    let configuration = MainActorFixture {
+      let config = DictionaryConfig()
 
-    config.set(value: value1, for: key1)
-    config[key2] = value2
-    XCTAssertEqual(config[key1], value1)
-    XCTAssertEqual(config[key2], value2)
+      config.set(value: values.0, for: "key1")
+      write(config, "key2", values.1)
+      return config
+    }
 
-    let intValue1: Int? = config.value(for: key1)
-    let intValue2: Int? = config.value(for: key2)
+    return context(name) {
 
-    XCTAssertEqual(intValue1, value1)
-    XCTAssertEqual(intValue2, value2)
-  }
+      it("reads both values through the typed subscript",
+         using: configuration) { config in
+        XCTAssertEqual(read(config, "key1"), values.0)
+        XCTAssertEqual(read(config, "key2"), values.1)
+      }
 
-  func testBool() throws
-  {
-    let config = DictionaryConfig()
-    let key1 = "key1"
-    let key2 = "key2"
-    let value1 = true
-    let value2 = false
+      it("reads both values through the generic accessor",
+         using: configuration) { config in
+        let first: Value? = config.value(for: "key1")
+        let second: Value? = config.value(for: "key2")
 
-    config.set(value: value1, for: key1)
-    config[key2] = value2
-    XCTAssertEqual(config[key1], value1)
-    XCTAssertEqual(config[key2], value2)
+        XCTAssertEqual(first, values.0)
+        XCTAssertEqual(second, values.1)
+      }
 
-    let boolValue1: Bool? = config.value(for: key1)
-    let boolValue2: Bool? = config.value(for: key2)
+      it("returns nil for a missing key through either accessor",
+         using: configuration) { config in
+        let missing: Value? = config.value(for: "missing")
 
-    XCTAssertEqual(boolValue1, value1)
-    XCTAssertEqual(boolValue2, value2)
+        XCTAssertNil(read(config, "missing"))
+        XCTAssertNil(missing)
+      }
+    }
   }
 }
