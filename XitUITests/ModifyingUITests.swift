@@ -526,15 +526,37 @@ extension ModifyingUITests
     XCTAssertEqual(pasteboard.string(forType: .string)?
       .trimmingCharacters(in: .whitespacesAndNewlines), "one\ntwo\nthree")
     XCTAssertTrue(lineAction("Stage Selected Lines: 3").firstMatch.exists)
-    let attachment = XCTAttachment(screenshot: Window.window.screenshot())
-    attachment.name = "Line selection and native text selection"
-    attachment.lifetime = .keepAlways
-    add(attachment)
   }
 }
 
 extension ModifyingUITests
 {
+  func testExternalEditDuringDiscardConfirmationAllowsLaterActions() throws
+  {
+    let name = "line-selection-external.txt"
+    let url = env.repoURL.appendingPathComponent(name)
+    try "one\ntwo\n".write(to: url, atomically: true, encoding: .utf8)
+    try openLineSelectionFile(name)
+    let first = Window.window.webViews.checkBoxes["Added line 1"]
+    XCTAssertTrue(first.waitForExistence(timeout: 5))
+    first.click()
+    lineAction("Discard Selected Lines").firstMatch.click()
+    let sheet = Window.window.sheets.firstMatch
+    XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+
+    try "one\ntwo\nexternal\n".write(to: url, atomically: true, encoding: .utf8)
+    let added = Window.window.webViews.checkBoxes["Added line 3"]
+    XCTAssertTrue(added.waitForExistence(timeout: 5))
+    sheet.buttons["Cancel"].click()
+    XCTAssertTrue(sheet.waitForNonExistence(timeout: 3))
+
+    added.click()
+    lineAction("Stage Selected Lines").firstMatch.click()
+    expectIndex("external\n", path: name)
+    XCTAssertEqual(try String(contentsOf: url, encoding: .utf8),
+                   "one\ntwo\nexternal\n")
+  }
+
   func testGutterDraggingSelectsChangedLineRange() throws
   {
     let name = "line-selection-drag.txt"

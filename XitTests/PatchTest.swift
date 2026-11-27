@@ -334,8 +334,10 @@ final class DiffSelectionWebTests: XCTestCase
 
   private func run(_ script: String) async throws
   {
-    _ = try await web.evaluateJavaScript(script)
-    try await Task.sleep(for: .milliseconds(30))
+    _ = try await web.callAsyncJavaScript("""
+      \(script);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      """, in: nil, contentWorld: .page)
   }
 
   private func assertRows(_ expected: [String], file: StaticString = #filePath,

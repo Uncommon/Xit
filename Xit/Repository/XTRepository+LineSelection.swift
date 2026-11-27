@@ -25,11 +25,30 @@ extension LineStaging
 
 extension XTRepository
 {
+  private struct LineSources
+  {
+    let head: GitOID?
+    let old, new: LineFileVersion?
+  }
+
   public func lineSnapshot(
     path: String, context: LineDiffContext,
     whitespace: WhitespaceSetting = .showAll,
     contextLines: UInt = 3
   ) throws -> LineDiffSnapshot?
+  {
+    guard let sources = try lineSources(path: path, context: context)
+    else { return nil }
+
+    return try .init(
+      repositoryPath: repoURL.standardizedFileURL.path,
+      path: path, context: context, head: sources.head,
+      old: sources.old, new: sources.new,
+      whitespace: whitespace, contextLines: contextLines)
+  }
+
+  private func lineSources(path: String, context: LineDiffContext) throws
+    -> LineSources?
   {
     guard !path.isEmpty, !path.hasPrefix("/"),
       !path.split(separator: "/").contains(".."),
@@ -66,10 +85,7 @@ extension XTRepository
         !$0.data.contains(0) && String(data: $0.data, encoding: .utf8) != nil
       })
     else { return nil }
-    return try .init(
-      repositoryPath: repoURL.standardizedFileURL.path,
-      path: path, context: context, head: head, old: old, new: new,
-      whitespace: whitespace, contextLines: contextLines)
+    return .init(head: head, old: old, new: new)
   }
 
   /// Single-path status queries cannot detect renames. Use a fresh full list
@@ -201,33 +217,14 @@ extension XTRepository
       rows: Array(request.rows))
     guard !request.rows.isEmpty else { return }
     try performWriting {
-      func validate() throws
-      {
-        guard snapshot.repositoryPath == repoURL.standardizedFileURL.path,
-          let current = try lineSnapshot(
-            path: snapshot.path, context: snapshot.context,
-            whitespace: snapshot.whitespace,
-            contextLines: snapshot.contextLines),
-          current.sameSources(as: snapshot)
-        else { throw RepoError.patchMismatch }
-      }
-      try validate()
+      try validateLineSources(snapshot)
       let result = try request.result()
-      try validate()
+      try validateLineSources(snapshot)
       if request.action == .discard {
         let url = repoURL.appendingPathComponent(snapshot.path)
         if let version = result.version {
-          let attributes = try? FileManager.default.attributesOfItem(
-            atPath: url.path)
-          try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true)
-          try version.data.write(to: url, options: .atomic)
-          let permissions =
-            attributes?[.posixPermissions]
-            ?? NSNumber(value: version.mode == 0o100755 ? 0o755 : 0o644)
-          try FileManager.default.setAttributes(
-            [.posixPermissions: permissions], ofItemAtPath: url.path)
+          try writeLineWorkspace(version, to: url,
+                                 replacing: snapshot.new != nil)
         }
         else {
           try FileManager.default.removeItem(at: url)
@@ -248,5 +245,48 @@ extension XTRepository
       }
       invalidateIndex()
     }
+  }
+
+  private func validateLineSources(_ snapshot: LineDiffSnapshot) throws
+  {
+    guard snapshot.repositoryPath == repoURL.standardizedFileURL.path,
+          let current = try lineSources(path: snapshot.path,
+                                        context: snapshot.context),
+          current.head == snapshot.head,
+          current.old == snapshot.old, current.new == snapshot.new
+    else { throw RepoError.patchMismatch }
+  }
+
+  private func writeLineWorkspace(_ version: LineFileVersion, to url: URL,
+                                  replacing: Bool) throws
+  {
+    let manager = FileManager.default
+    try manager.createDirectory(at: url.deletingLastPathComponent(),
+                                withIntermediateDirectories: true)
+    let directory = try manager.url(for: .itemReplacementDirectory,
+                                    in: .userDomainMask,
+                                    appropriateFor: url, create: true)
+    let replacement = directory.appendingPathComponent(url.lastPathComponent)
+    do {
+      try version.data.write(to: replacement, options: .withoutOverwriting)
+      try manager.setAttributes(
+        [.posixPermissions: version.mode == 0o100755 ? 0o755 : 0o644],
+        ofItemAtPath: replacement.path)
+    }
+    catch {
+      try? manager.removeItem(at: directory)
+      throw error
+    }
+
+    if replacing {
+      // Foundation preserves the original file's metadata, including xattrs
+      // and permissions. A failed replacement may leave recovery files in
+      // this OS-managed directory, so remove it only after success.
+      _ = try manager.replaceItemAt(url, withItemAt: replacement)
+    }
+    else {
+      try manager.moveItem(at: replacement, to: url)
+    }
+    try? manager.removeItem(at: directory)
   }
 }

@@ -67,7 +67,7 @@ extension FileDiffController
       scrollY = pending.scrollY
     }
     let restoreFocus = pendingLineSelection != nil
-    pendingLineSelection = nil
+    resetLineSelection()
     lineSnapshot = snapshot
     patch = nil
     if snapshot.hunks.isEmpty {

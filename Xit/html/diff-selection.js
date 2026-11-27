@@ -6,9 +6,11 @@
   const rows = [...document.querySelectorAll("[data-row]")];
   const changed = rows.filter(row => row.dataset.changed === "true");
   const byID = new Map(rows.map(row => [row.dataset.row, row]));
-  const changedIndex = new Map(changed.map((row, index) => [row.dataset.row, index]));
-  const headers = new Map([...document.querySelectorAll("[data-hunk-header]")]
-    .map(header => [Number(header.dataset.hunkHeader), header]));
+  const changedIndex = new Map(
+    changed.map((row, index) => [row.dataset.row, index]));
+  const headers = new Map(
+    [...document.querySelectorAll("[data-hunk-header]")]
+      .map(header => [Number(header.dataset.hunkHeader), header]));
   const counts = new Map();
   let rendered = new Set();
   let renderedFocus = null;
@@ -27,10 +29,14 @@
   const range = (first, last) => {
     const a = changedIndex.get(first);
     const b = changedIndex.get(last);
-    return a === undefined || b === undefined ? [last] : changed.slice(Math.min(a, b), Math.max(a, b) + 1).map(row => row.dataset.row);
+    if (a === undefined || b === undefined) return [last];
+    return changed.slice(Math.min(a, b), Math.max(a, b) + 1)
+      .map(row => row.dataset.row);
   };
   const strings = config.strings;
-  const countText = count => (count === 1 ? strings.countOne : strings.count).replace("%d", String(count));
+  const countText = count =>
+    (count === 1 ? strings.countOne : strings.count)
+      .replace("%d", String(count));
 
   function render() {
     const affected = new Set();
@@ -38,7 +44,8 @@
       const row = byID.get(id);
       if (!row || row.dataset.changed !== "true") return;
       row.classList.toggle("line-selected", checked);
-      row.querySelector(".gutter-control").setAttribute("aria-checked", String(checked));
+      row.querySelector(".gutter-control")
+        .setAttribute("aria-checked", String(checked));
       const hunk = hunkOf(id);
       counts.set(hunk, (counts.get(hunk) || 0) + (checked ? 1 : -1));
       affected.add(hunk);
@@ -46,26 +53,35 @@
     for (const id of rendered) if (!selected.has(id)) setRow(id, false);
     for (const id of selected) if (!rendered.has(id)) setRow(id, true);
     if (renderedFocus !== focusID) {
-      byID.get(renderedFocus)?.querySelector(".gutter-control")?.setAttribute("tabindex", "-1");
-      byID.get(focusID)?.querySelector(".gutter-control")?.setAttribute("tabindex", "0");
+      byID.get(renderedFocus)?.querySelector(".gutter-control")
+        ?.setAttribute("tabindex", "-1");
+      byID.get(focusID)?.querySelector(".gutter-control")
+        ?.setAttribute("tabindex", "0");
       renderedFocus = focusID;
     }
-    if (renderedBusy !== busy) headers.forEach((_, hunk) => affected.add(hunk));
+    if (renderedBusy !== busy) {
+      headers.forEach((_, hunk) => affected.add(hunk));
+    }
     for (const hunk of affected) {
       const header = headers.get(hunk);
       const count = counts.get(hunk) || 0;
-      header.querySelector(".line-count").textContent = count ? countText(count) : "";
-      header.querySelector(".line-count").title = count ? countText(count) : "";
+      const label = count ? countText(count) : "";
+      header.querySelector(".line-count").textContent = label;
+      header.querySelector(".line-count").title = label;
       header.querySelector(".line-clear").hidden = !count;
       header.querySelectorAll("[data-line-action]").forEach(button => {
-        button.textContent = count ? button.dataset.selectedTitle : button.dataset.wholeTitle;
+        button.textContent = count
+          ? button.dataset.selectedTitle : button.dataset.wholeTitle;
         button.title = button.textContent;
-        button.setAttribute("aria-label", count ? `${button.textContent}: ${countText(count)}` : button.dataset.wholeLabel);
+        button.setAttribute("aria-label", count
+          ? `${button.textContent}: ${label}` : button.dataset.wholeLabel);
         button.disabled = busy || header.dataset.blocked === "true";
       });
       header.querySelector(".line-clear").disabled = busy;
     }
-    if (live && renderedCount !== selected.size) live.textContent = countText(selected.size);
+    if (live && renderedCount !== selected.size) {
+      live.textContent = countText(selected.size);
+    }
     renderedCount = selected.size;
     renderedBusy = busy;
     rendered = new Set(selected);
@@ -78,7 +94,8 @@
       if (!anchor) anchor = id;
     } else {
       selected = new Set(meta ? original : []);
-      if (meta && selected.has(id)) selected.delete(id); else selected.add(id);
+      if (meta && selected.has(id)) selected.delete(id);
+      else selected.add(id);
       anchor = id;
     }
     focusID = id;
@@ -120,9 +137,15 @@
     frame = 0;
     if (!pointer) return;
     const edge = 36;
-    const delta = lastY < edge ? -Math.ceil((edge - lastY) / 4) :
-                  lastY > innerHeight - edge ? Math.ceil((lastY - innerHeight + edge) / 4) : 0;
-    if (delta) { window.scrollBy(0, delta); updateDrag(); }
+    let delta = 0;
+    if (lastY < edge) delta = -Math.ceil((edge - lastY) / 4);
+    else if (lastY > innerHeight - edge) {
+      delta = Math.ceil((lastY - innerHeight + edge) / 4);
+    }
+    if (delta) {
+      window.scrollBy(0, delta);
+      updateDrag();
+    }
     frame = requestAnimationFrame(scrollDrag);
   }
 
@@ -135,8 +158,10 @@
       const original = new Set(selected);
       choose(row.dataset.row, event.metaKey, event.shiftKey, original);
       row.querySelector(".gutter-control").focus({ preventScroll: true });
-      pointer = { id: event.pointerId, start: row.dataset.row, original, meta: event.metaKey,
-                  dragging: false, target: gutter };
+      pointer = {
+        id: event.pointerId, start: row.dataset.row, original,
+        meta: event.metaKey, dragging: false, target: gutter
+      };
       lastY = event.clientY;
       gutter.setPointerCapture(event.pointerId);
       frame = requestAnimationFrame(scrollDrag);
@@ -155,7 +180,10 @@
     frame = 0;
     pointer = null;
   }
-  document.addEventListener("pointercancel", () => { finishPointer(); textGesture = null; });
+  document.addEventListener("pointercancel", () => {
+    finishPointer();
+    textGesture = null;
+  });
   document.addEventListener("lostpointercapture", finishPointer);
   document.addEventListener("pointerup", event => {
     if (pointer) {
@@ -164,7 +192,9 @@
       updateDrag();
       const capture = pointer;
       finishPointer();
-      if (capture.target.hasPointerCapture(capture.id)) capture.target.releasePointerCapture(capture.id);
+      if (capture.target.hasPointerCapture(capture.id)) {
+        capture.target.releasePointerCapture(capture.id);
+      }
     } else if (textGesture) {
       const gesture = textGesture;
       textGesture = null;
@@ -179,7 +209,8 @@
     if (!selection || selection.rangeCount < 1) return;
     const touched = [];
     if (selection.isCollapsed) {
-      const id = gesture.clicked || selection.anchorNode?.parentElement?.closest("[data-row]")?.dataset.row;
+      const id = gesture.clicked || selection.anchorNode?.parentElement
+        ?.closest("[data-row]")?.dataset.row;
       if (byID.get(id)?.dataset.changed === "true") touched.push(id);
     } else {
       for (const row of rows) {
@@ -187,19 +218,23 @@
         const content = document.createRange();
         content.selectNodeContents(text);
         if (text.firstChild) content.setStart(text.firstChild, 0);
-        if (text.lastChild) content.setEnd(text.lastChild, text.lastChild.textContent.length);
+        if (text.lastChild) {
+          content.setEnd(text.lastChild, text.lastChild.textContent.length);
+        }
         // Strict intersection excludes an endpoint at the next row's start.
         for (let index = 0; index < selection.rangeCount; index++) {
           const chosen = selection.getRangeAt(index);
           if (chosen.compareBoundaryPoints(Range.END_TO_START, content) < 0 &&
               chosen.compareBoundaryPoints(Range.START_TO_END, content) > 0) {
-            touched.push(row.dataset.row); break;
+            touched.push(row.dataset.row);
+            break;
           }
         }
       }
     }
     if (touched.length && touched.every(id => gesture.original.has(id))) return;
-    selected = new Set(touched.filter(id => byID.get(id)?.dataset.changed === "true"));
+    selected = new Set(touched.filter(id =>
+      byID.get(id)?.dataset.changed === "true"));
     anchor = [...selected][0] || null;
     render();
   }
@@ -212,24 +247,39 @@
       }
       return;
     }
-    if (event.code === "Space") { event.preventDefault(); return; }
+    if (event.code === "Space") {
+      event.preventDefault();
+      return;
+    }
     if (event.key === "Escape") {
-      event.preventDefault(); finishPointer(); textGesture = null;
-      selected.clear(); anchor = null; render(); return;
+      event.preventDefault();
+      finishPointer();
+      textGesture = null;
+      selected.clear();
+      anchor = null;
+      render();
+      return;
     }
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
     event.preventDefault();
     const id = gutter.closest("[data-row]").dataset.row;
-    const index = changed.findIndex(row => row.dataset.row === id);
-    const target = changed[Math.max(0, Math.min(changed.length - 1, index + (event.key === "ArrowUp" ? -1 : 1)))];
-    if (event.shiftKey) { if (!anchor) anchor = id; choose(target.dataset.row, event.metaKey, true); }
+    const index = changedIndex.get(id);
+    const direction = event.key === "ArrowUp" ? -1 : 1;
+    const target = changed[
+      Math.max(0, Math.min(changed.length - 1, index + direction))];
+    if (event.shiftKey) {
+      if (!anchor) anchor = id;
+      choose(target.dataset.row, event.metaKey, true);
+    }
     focusID = target.dataset.row;
     render();
     target.querySelector(".gutter-control").focus();
   });
   document.addEventListener("keyup", event => {
     if (textGesture && !event.target.closest(".gutter-control")) {
-      const gesture = textGesture; textGesture = null; selectFromText(gesture);
+      const gesture = textGesture;
+      textGesture = null;
+      selectFromText(gesture);
     }
   });
 
@@ -238,12 +288,15 @@
     const accessibleGutter = event.target.closest(".gutter-control");
     if (event.detail === 0 && accessibleGutter && !busy) {
       const row = accessibleGutter.closest("[data-row]");
-      if (row?.dataset.changed === "true") choose(row.dataset.row, event.metaKey, event.shiftKey);
+      if (row?.dataset.changed === "true") {
+        choose(row.dataset.row, event.metaKey, event.shiftKey);
+      }
       return;
     }
     const clear = event.target.closest(".line-clear");
     if (clear && !busy) {
-      const hunk = Number(clear.closest("[data-hunk-header]").dataset.hunkHeader);
+      const hunk = Number(
+        clear.closest("[data-hunk-header]").dataset.hunkHeader);
       selected = new Set([...selected].filter(id => hunkOf(id) !== hunk));
       if (anchor && hunkOf(anchor) === hunk) anchor = null;
       const nearby = changed.find(row => hunkOf(row.dataset.row) === hunk);
@@ -256,10 +309,14 @@
     if (!button || button.disabled || busy) return;
     const hunk = Number(button.closest("[data-hunk-header]").dataset.hunkHeader);
     const subset = [...selected].filter(id => hunkOf(id) === hunk);
-    const actionRows = subset.length ? subset : changed.filter(row => hunkOf(row.dataset.row) === hunk).map(row => row.dataset.row);
-    busy = true; render();
+    const actionRows = subset.length ? subset : changed
+      .filter(row => hunkOf(row.dataset.row) === hunk)
+      .map(row => row.dataset.row);
+    busy = true;
+    render();
     window.webkit.messageHandlers.controller.postMessage({
-      action: "lineSelection", operation: button.dataset.lineAction, generation: config.generation,
+      action: "lineSelection", operation: button.dataset.lineAction,
+      generation: config.generation,
       hunk, rows: actionRows, selection: [...selected], anchor, focus: focusID,
       scrollY: window.scrollY
     });
@@ -268,17 +325,16 @@
   // Exposed for native completion and deterministic WebView integration tests.
   window.diffLineSelection = {
     state: () => ({ rows: [...selected], anchor, focus: focusID }),
-    complete: () => { busy = false; render(); },
-    restore: state => {
-      selected = new Set(state.rows.filter(id => byID.get(id)?.dataset.changed === "true"));
-      anchor = state.anchor || null; focusID = state.focus || changed[0]?.dataset.row;
-      render(); window.scrollTo(0, state.scrollY || 0);
+    complete: () => {
+      busy = false;
+      render();
     }
   };
   render();
   window.scrollTo(0, config.scrollY || 0);
   if (config.restoreFocus) {
-    (byID.get(focusID)?.querySelector(".gutter-control") || document.querySelector("[data-line-action]"))
+    (byID.get(focusID)?.querySelector(".gutter-control")
+      || document.querySelector("[data-line-action]"))
       ?.focus({ preventScroll: true });
   }
 })();

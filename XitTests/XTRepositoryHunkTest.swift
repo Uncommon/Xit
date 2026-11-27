@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import Xit
 
@@ -355,6 +356,51 @@ final class LineSelectionRepositoryTests: XTTest
 
 extension LineSelectionRepositoryTests
 {
+  func testPartialDiscardPreservesExtendedAttributesAndPermissions() throws
+  {
+    try seed("old\n", new: "old\nfirst\nsecond\n")
+    try FileManager.default.setAttributes([.posixPermissions: 0o751],
+                                         ofItemAtPath: url.path)
+    let name = "com.example.xit.line-selection"
+    let value = Data([0, 1, 2, 255])
+    XCTAssertEqual(value.withUnsafeBytes {
+      setxattr(url.path, name, $0.baseAddress, $0.count, 0, 0)
+    }, 0)
+
+    let operation = try request(snapshot(), .discard, indices: [1])
+    try repository.applyLineSelection(operation)
+    XCTAssertEqual(try Data(contentsOf: url), Data("old\nsecond\n".utf8))
+    XCTAssertEqual(indexBytes(), Data("old\n".utf8))
+    var restored = Data(count: value.count)
+    let count = restored.withUnsafeMutableBytes {
+      getxattr(url.path, name, $0.baseAddress, $0.count, 0, 0)
+    }
+    XCTAssertEqual(count, value.count)
+    XCTAssertEqual(restored, value)
+    let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+    XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue,
+                   0o751)
+  }
+
+  func testFailedWorkspaceReplacementLeavesOriginalAndIndexUnchanged() throws
+  {
+    try seed("old\n", new: "new\n")
+    let operation = try request(snapshot(), .discard)
+    let directory = repository.repoURL.path
+    let attributes = try FileManager.default.attributesOfItem(atPath: directory)
+    let permissions = try XCTUnwrap(attributes[.posixPermissions])
+    try FileManager.default.setAttributes([.posixPermissions: 0o555],
+                                         ofItemAtPath: directory)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: permissions],
+                                            ofItemAtPath: directory)
+    }
+
+    XCTAssertThrowsError(try repository.applyLineSelection(operation))
+    XCTAssertEqual(try Data(contentsOf: url), Data("new\n".utf8))
+    XCTAssertEqual(indexBytes(), Data("old\n".utf8))
+  }
+
   func testRenamesAreExcludedInWorkspaceIndexAndAmend() throws
   {
     try seed("body\n", new: "body\n")

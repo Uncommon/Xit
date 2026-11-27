@@ -50,8 +50,11 @@ struct LineDiffRow: Sendable
   let key: Key
   let data: Data
   let newPosition: Int
-  var isChange: Bool { key.type == .addition || key.type == .deletion }
-  var text: String {
+  var isChange: Bool
+  { key.type == .addition || key.type == .deletion }
+
+  var text: String
+  {
     var bytes = data
     if bytes.last == 10 {
       bytes.removeLast()
@@ -68,9 +71,11 @@ struct LineDiffHunk: Sendable
   var hiddenWhitespace = false
   var placeholder = false
 
-  var sourcePosition: Int { rows.first?.newPosition ?? newStart }
+  var sourcePosition: Int
+  { rows.first?.newPosition ?? newStart }
 
-  var changeKeys: Set<LineDiffRow.Key> { Set(rows.filter(\.isChange).map(\.key)) }
+  var changeKeys: Set<LineDiffRow.Key>
+  { Set(rows.filter(\.isChange).map(\.key)) }
 
   func contains(_ row: LineDiffRow) -> Bool
   {
@@ -267,7 +272,7 @@ public struct LineDiffSnapshot: Sendable
     }
     var mapped: [String: String] = [:]
     for id in rows {
-      guard id.split(separator: ":").first != Substring(String(request.hunk)),
+      guard LineDiffRowID(id)?.hunk != request.hunk,
         let row = previous.row(id), row.isChange
       else { continue }
       var oldLine = row.key.oldLine
@@ -376,7 +381,6 @@ public struct SelectedLineRequest: Sendable
     guard exists else { return nil }
     return .init(data: bytes, mode: input?.mode ?? source?.mode ?? 0o100644)
   }
-
 }
 
 public struct SelectedLineResult: Sendable

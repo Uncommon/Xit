@@ -30,13 +30,19 @@ final class FileDiffController: WebViewController,
   public var whitespace = UserDefaults.xit.whitespace
   {
     didSet {
-      if whitespace != oldValue { resetLineSelection(); configureDiffMaker() }
+      if whitespace != oldValue {
+        resetLineSelection()
+        configureDiffMaker()
+      }
     }
   }
   public var contextLines = UInt(UserDefaults.xit.contextLines)
   {
     didSet {
-      if contextLines != oldValue { resetLineSelection(); configureDiffMaker() }
+      if contextLines != oldValue {
+        resetLineSelection()
+        configureDiffMaker()
+      }
     }
   }
   var diffMaker: PatchMaker?
@@ -51,8 +57,10 @@ final class FileDiffController: WebViewController,
 
   private func configureDiffMaker()
   {
-    diffMaker?.whitespace = whitespace
-    diffMaker?.contextLines = contextLines
+    guard let diffMaker else { return }
+
+    diffMaker.whitespace = whitespace
+    diffMaker.contextLines = contextLines
     reloadDiff()
   }
 
@@ -202,20 +210,16 @@ final class FileDiffController: WebViewController,
   
   func loadOrNotify(diffResult: PatchMaker.PatchResult?)
   {
-    if case .diff = diffResult {} else {
-      resetLineSelection()
-      self.patch = nil
-      diffMaker = nil
+    if case .diff(let maker) = diffResult {
+      diffMaker = maker
+      return
     }
-    if let diffResult = diffResult {
-      switch diffResult {
-        case .noDifference:
-          loadNoChangesNotice()
-        case .binary:
-          loadNotice(.binaryFile)
-        case .diff(let diffMaker):
-          self.diffMaker = diffMaker
-      }
+
+    resetLineSelection()
+    patch = nil
+    diffMaker = nil
+    if case .binary = diffResult {
+      loadNotice(.binaryFile)
     }
     else {
       loadNoChangesNotice()
