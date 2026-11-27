@@ -53,6 +53,9 @@
 		89197C9E2EA68CB4005D1825 /* SidebarTestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89197C9D2EA68CB4005D1825 /* SidebarTestSupport.swift */; };
 		89198955522492826C41F128 /* CommitRootTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 977D31D3FB1325E0DA481E33 /* CommitRootTest.swift */; };
 		891C5F7326715C8A0099695D /* PrioritizedResults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 891C5F7226715C8A0099695D /* PrioritizedResults.swift */; };
+		89230C502EE7845E00097E28 /* Rundown in Frameworks */ = {isa = PBXBuildFile; productRef = 89230C4F2EE7845E00097E28 /* Rundown */; };
+		89230C512EE7845E00097E28 /* Rundown in Frameworks */ = {isa = PBXBuildFile; productRef = 89230C4F2EE7845E00097E28 /* Rundown */; };
+		89230C522EE7845E00097E28 /* RundownSwiftTesting in Frameworks */ = {isa = PBXBuildFile; productRef = 89230C532EE7845E00097E28 /* RundownSwiftTesting */; };
 		892F408D27ECCD2700659BF9 /* NoOpKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 892F408C27ECCD2700659BF9 /* NoOpKeychain.swift */; };
 		894937882F734FF70048F5FB /* LowerCaseString.swift in Sources */ = {isa = PBXBuildFile; fileRef = 894937872F734FF70048F5FB /* LowerCaseString.swift */; };
 		894937892F734FF70048F5FB /* CommandDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 894937862F734FF70048F5FB /* CommandDisplay.swift */; };
@@ -388,6 +391,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				89230C512EE7845E00097E28 /* Rundown in Frameworks */,
+				89230C522EE7845E00097E28 /* RundownSwiftTesting in Frameworks */,
 				DD592093156EEE64005FBB0F /* Cocoa.framework in Frameworks */,
 				89E927DD17E972D60093DA6C /* WebKit.framework in Frameworks */,
 			);
@@ -397,6 +402,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				89230C502EE7845E00097E28 /* Rundown in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -701,6 +707,8 @@
 			);
 			name = XitTests;
 			packageProductDependencies = (
+				89230C4F2EE7845E00097E28 /* Rundown */,
+				89230C532EE7845E00097E28 /* RundownSwiftTesting */,
 			);
 			productName = XitTests;
 			productReference = C3FA472013D0F8E300AC4F9B /* XitTests.xctest */;
@@ -769,6 +777,7 @@
 			mainGroup = C3FA46F113D0F8E200AC4F9B;
 			packageReferences = (
 				89F24B822C498878007D632E /* XCRemoteSwiftPackageReference "FakedMacro" */,
+				89230C4E2EE7845E00097E28 /* XCRemoteSwiftPackageReference "Rundown" */,
 			);
 			productRefGroup = C3FA46FD13D0F8E200AC4F9B /* Products */;
 			projectDirPath = "";
@@ -1733,6 +1742,14 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
+		89230C4E2EE7845E00097E28 /* XCRemoteSwiftPackageReference "Rundown" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/Uncommon/Rundown";
+			requirement = {
+				branch = main;
+				kind = branch;
+			};
+		};
 		89F24B822C498878007D632E /* XCRemoteSwiftPackageReference "FakedMacro" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/Uncommon/FakedMacro";
@@ -1744,6 +1761,16 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		89230C532EE7845E00097E28 /* RundownSwiftTesting */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 89230C4E2EE7845E00097E28 /* XCRemoteSwiftPackageReference "Rundown" */;
+			productName = RundownSwiftTesting;
+		};
+		89230C4F2EE7845E00097E28 /* Rundown */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 89230C4E2EE7845E00097E28 /* XCRemoteSwiftPackageReference "Rundown" */;
+			productName = Rundown;
+		};
 		89F24B832C498878007D632E /* FakedMacro */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 89F24B822C498878007D632E /* XCRemoteSwiftPackageReference "FakedMacro" */;

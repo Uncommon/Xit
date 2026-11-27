@@ -1,125 +1,132 @@
+import Rundown
 import XCTest
 @testable import Xit
 
-class XTStashTest: XTTest
+final class XTStashTest: XTTest
 {
-  func checkDiffResult(_ result: PatchMaker.PatchResult?) -> PatchMaker?
+  private func checkDiffResult(_ result: PatchMaker.PatchResult?) -> PatchMaker?
   {
-    guard let result = result else { return nil }
-    
-    switch result {
-      case .diff(let maker):
-        return maker
-      default:
-        return nil
-    }
+    guard case .diff(let maker) = result else { return nil }
+
+    return maker
   }
-  
+
+  @MainActor
   func testChanges() throws
   {
-    try makeStash()
-    
-    let repoPath = self.repoPath as NSString
-    let addedPath = repoPath.appendingPathComponent(TestFileName.added.rawValue)
-    let untrackedPath = repoPath.appendingPathComponent(TestFileName.untracked.rawValue)
-    
-    // Stash should have cleaned up both new files
-    XCTAssertFalse(FileManager.default.fileExists(atPath: untrackedPath))
-    XCTAssertFalse(FileManager.default.fileExists(atPath: addedPath))
-    
-    let stash = GitStash(repo: repository, index: 0, message: "stash 0")
-    let indexChanges = stash.indexChanges()
-    let workspaceChanges = stash.workspaceChanges()
-    
-    guard indexChanges.count == 1,
-          workspaceChanges.count == 2
-    else {
-      XCTFail("wrong file count")
-      return
+    let stashes = MainActorFixture {
+      GitStash(repo: self.repository, index: 0, message: "stash 0")
     }
-    
-    XCTAssertEqual(indexChanges[0].path, TestFileName.added.rawValue)
-    XCTAssertEqual(indexChanges[0].status, DeltaStatus.added)
-    XCTAssertEqual(workspaceChanges[0].path, TestFileName.file1.rawValue)
-    XCTAssertEqual(workspaceChanges[0].status, DeltaStatus.modified)
-    XCTAssertEqual(workspaceChanges[1].path, TestFileName.untracked.rawValue)
-    XCTAssertEqual(workspaceChanges[1].status, DeltaStatus.added)
-    
-    XCTAssertNotNil(stash.headBlobForPath(TestFileName.file1.rawValue))
-    
-    let changeDiffResult = try XCTUnwrap(stash.unstagedDiffForFile(TestFileName.file1.rawValue))
-    let changeDiffMaker = try XCTUnwrap(checkDiffResult(changeDiffResult))
-    let changePatch = try XCTUnwrap(changeDiffMaker.makePatch())
-    
-    XCTAssertEqual(changePatch.addedLinesCount, 1)
-    XCTAssertEqual(changePatch.deletedLinesCount, 1)
-    
-    let untrackedDiffResult = try XCTUnwrap(stash.unstagedDiffForFile(TestFileName.untracked.rawValue))
-    let untrackedDiffMaker = try XCTUnwrap(checkDiffResult(untrackedDiffResult))
-    let untrackedPatch = try XCTUnwrap(untrackedDiffMaker.makePatch())
-    
-    XCTAssertEqual(untrackedPatch.addedLinesCount, 1)
-    XCTAssertEqual(untrackedPatch.deletedLinesCount, 0)
-    
-    let addedDiffResult = try XCTUnwrap(stash.stagedDiffForFile(TestFileName.added.rawValue))
-    let addedDiffMaker = try XCTUnwrap(checkDiffResult(addedDiffResult))
-    let addedPatch = try XCTUnwrap(addedDiffMaker.makePatch())
-    
-    XCTAssertEqual(addedPatch.addedLinesCount, 1)
-    XCTAssertEqual(addedPatch.deletedLinesCount, 0)
+
+    try spec("Stashed text changes") {
+      beforeAll("save staged, modified, and untracked files") {
+        try self.makeStash()
+      }
+
+      context("in the working directory") {
+        for file in [TestFileName.added, .untracked] {
+          it("removes \(file.rawValue)") {
+            XCTAssertFalse(FileManager.default.fileExists(
+              atPath: self.repository.fileURL(file.rawValue).path))
+          }
+        }
+      }
+
+      context("in the saved index") {
+        it("contains the staged addition", using: stashes) { stash in
+          let changes = stash.indexChanges()
+
+          XCTAssertEqual(changes.count, 1)
+          let change = try XCTUnwrap(changes.first)
+
+          XCTAssertEqual(change.path, TestFileName.added.rawValue)
+          XCTAssertEqual(change.status, DeltaStatus.added)
+        }
+      }
+
+      context("in the saved workspace") {
+        it("contains the modified and untracked files",
+           using: stashes) { stash in
+          let changes = stash.workspaceChanges()
+
+          XCTAssertEqual(changes.count, 2)
+          let modified = try XCTUnwrap(changes.first)
+          let untracked = try XCTUnwrap(changes.dropFirst().first)
+
+          XCTAssertEqual(modified.path, TestFileName.file1.rawValue)
+          XCTAssertEqual(modified.status, DeltaStatus.modified)
+          XCTAssertEqual(untracked.path, TestFileName.untracked.rawValue)
+          XCTAssertEqual(untracked.status, DeltaStatus.added)
+        }
+
+        it("retains the original committed blob", using: stashes) { stash in
+          XCTAssertNotNil(stash.headBlobForPath(TestFileName.file1.rawValue))
+        }
+      }
+
+      describe("patches") {
+        for (file, staged, deletedLines) in [
+          (TestFileName.file1, false, 1),
+          (.untracked, false, 0),
+          (.added, true, 0),
+        ] {
+          context("for \(staged ? "staged" : "unstaged") \(file.rawValue)") {
+            it("contains one added line and \(deletedLines) deleted lines",
+               using: stashes) { stash in
+              let result = staged
+                ? stash.stagedDiffForFile(file.rawValue)
+                : stash.unstagedDiffForFile(file.rawValue)
+              let maker = try XCTUnwrap(self.checkDiffResult(result))
+              let patch = try XCTUnwrap(maker.makePatch())
+
+              XCTAssertEqual(patch.addedLinesCount, 1)
+              XCTAssertEqual(patch.deletedLinesCount, deletedLines)
+            }
+          }
+        }
+      }
+    }
   }
-  
+
+  @MainActor
   func testBinaryDiff() throws
   {
     let imageName = TestFileName.tiff
-
-    try execute(in: repository) {
-      MakeTiffFile(imageName)
-      Stage(imageName)
-      SaveStash()
+    let stashes = MainActorFixture {
+      GitStash(repo: self.repository, index: 0, message: "stash 0")
+    }
+    let selections = MainActorFixture {
+      StashSelection(repository: self.repository, index: 0)
     }
 
-    let stash = GitStash(repo: repository, index: 0, message: "stash 0")
-    
-    if let stagedDiffResult = stash.stagedDiffForFile(imageName.rawValue) {
-      XCTAssertEqual(stagedDiffResult, .binary)
-    }
-    else {
-      XCTFail("no staged diff")
-    }
-    
-    if let unstagedDiffResult = stash.unstagedDiffForFile(imageName.rawValue) {
-      XCTAssertEqual(unstagedDiffResult, .binary)
-    }
-    else {
-      XCTFail("no unstaged diff")
-    }
-  }
+    try spec("Stashed binary changes") {
+      beforeAll("save an image") {
+        try execute(in: self.repository) {
+          MakeTiffFile(imageName)
+          Stage(imageName)
+          SaveStash()
+        }
+      }
 
-  func testSelectionBinaryDiff() throws
-  {
-    let imageName = TestFileName.tiff
+      for staged in [true, false] {
+        context("for \(staged ? "staged" : "unstaged") changes") {
+          it("reports a binary diff from GitStash", using: stashes) { stash in
+            let result = staged
+              ? stash.stagedDiffForFile(imageName.rawValue)
+              : stash.unstagedDiffForFile(imageName.rawValue)
 
-    try execute(in: repository) {
-      MakeTiffFile(imageName)
-      Stage(imageName)
-      SaveStash()
-    }
+            XCTAssertEqual(try XCTUnwrap(result), .binary)
+          }
 
-    let selection = StashSelection(repository: repository, index: 0)
-    
-    if let stagedDiffResult = selection.fileList.diffForFile(imageName.rawValue) {
-      XCTAssertEqual(stagedDiffResult, .binary)
-    }
-    else {
-      XCTFail("no staged diff")
-    }
-    
-    if let unstagedDiffResult = selection.unstagedFileList.diffForFile(imageName.rawValue) {
-      XCTAssertEqual(unstagedDiffResult, .binary)
-    }
-    else {
-      XCTFail("no unstaged diff")
+          it("reports a binary diff from StashSelection",
+             using: selections) { selection in
+            let files = staged ? selection.fileList : selection.unstagedFileList
+
+            XCTAssertEqual(try XCTUnwrap(files.diffForFile(imageName.rawValue)),
+                           .binary)
+          }
+        }
+      }
     }
   }
 }

@@ -1,3 +1,4 @@
+import Rundown
 import XCTest
 import AppKit
 import SwiftUI
@@ -16,111 +17,162 @@ final class CleanPanelDelegateMock: CleanPanelDelegate
   func refresh() { onRefresh?() }
 }
 
+/// Provides shared state and a coordinator for testing clean list pasteboard and drag behavior.
+///
+/// Starts with one ignored and one non-ignored file, an empty selection, and a mock
+/// delegate. File URLs resolve relative to `/tmp/repo` without creating files on disk.
 @MainActor
-final class CleanListTests: XCTestCase
+private final class CleanListFixture
 {
-  func testPasteboardWritersProduceFileURLs()
-  {
-    let model = CleanData()
+  let model = CleanData()
+  let delegate = CleanPanelDelegateMock()
+  let tableView = NSTableView()
+  let rootURL = URL(fileURLWithPath: "/tmp/repo")
+  var selection = Set<String>()
 
+  lazy var coordinator: CleanList.Coordinator = {
+    let list = CleanList(data: model,
+                         selection: Binding(get: { [weak self] in
+                           self?.selection ?? []
+                         }, set: { [weak self] in
+                           self?.selection = $0
+                         }),
+                         delegate: delegate,
+                         fileURLForPath: { [rootURL] in
+                           rootURL.appendingPathComponent($0)
+                         })
+
+    return list.makeCoordinator()
+  }()
+
+  init()
+  {
     model.mode = .all
     model.items = [
       .init(path: "foo.txt", ignored: false),
       .init(path: "ignored.log", ignored: true),
     ]
+  }
+}
 
-    let rootURL = URL(fileURLWithPath: "/tmp/repo")
-    var selection = Set<String>()
-    let list = CleanList(data: model,
-                         selection: Binding(get: { selection },
-                                            set: { selection = $0 }),
-                         delegate: nil,
-                         fileURLForPath: { rootURL.appendingPathComponent($0) })
-    let coordinator = list.makeCoordinator()
-    let tableView = NSTableView()
+@MainActor
+final class CleanListTests: Rundown.TestCase
+{
+  func testPasteboardWriters() throws
+  {
+    try spec("Clean list pasteboard writers") {
+      context("with an empty list") {
+        let list = MainActorFixture {
+          let fixture = CleanListFixture()
 
-    let writer0 = coordinator.tableView(tableView, pasteboardWriterForRow: 0)
-    let writer1 = coordinator.tableView(tableView, pasteboardWriterForRow: 1)
+          fixture.model.items = []
+          return fixture
+        }
 
-    XCTAssertEqual(writer0 as? URL, rootURL.appendingPathComponent("foo.txt"))
-    XCTAssertEqual(writer1 as? URL, rootURL.appendingPathComponent("ignored.log"))
+        for row in [-1, 0] {
+          it("returns nil for row \(row)", using: list) { fixture in
+            XCTAssertNil(fixture.coordinator.tableView(
+              fixture.tableView, pasteboardWriterForRow: row))
+          }
+        }
+      }
+
+      for (name, mode, paths) in [
+        ("showing all files", CleanMode.all, ["foo.txt", "ignored.log"]),
+        ("showing only ignored files", CleanMode.ignored, ["ignored.log"]),
+      ] {
+        context(name) {
+          let list = MainActorFixture {
+            let fixture = CleanListFixture()
+
+            fixture.model.mode = mode
+            return fixture
+          }
+
+          for (row, path) in paths.enumerated() {
+            it("writes the file URL for \(path) at row \(row)",
+               using: list) { fixture in
+              let writer = fixture.coordinator.tableView(
+                fixture.tableView, pasteboardWriterForRow: row)
+
+              XCTAssertEqual(writer as? URL,
+                             fixture.rootURL.appendingPathComponent(path))
+            }
+          }
+
+          for row in [-1, paths.count] {
+            it("returns nil for out-of-bounds row \(row)",
+               using: list) { fixture in
+              XCTAssertNil(fixture.coordinator.tableView(
+                fixture.tableView, pasteboardWriterForRow: row))
+            }
+          }
+        }
+      }
+    }
   }
 
-  func testPasteboardWriterOutOfBoundsIsNil()
+  func testDragging() throws
   {
-    let model = CleanData()
-    var selection = Set<String>()
-    let list = CleanList(data: model,
-                         selection: Binding(get: { selection },
-                                            set: { selection = $0 }),
-                         delegate: nil,
-                         fileURLForPath: { URL(fileURLWithPath: "/tmp/repo/" + $0) })
-    let coordinator = list.makeCoordinator()
-    let tableView = NSTableView()
+    try spec("Clean list dragging") {
+      describe("beginning a drag") {
+        context("with another row already selected") {
+          let list = MainActorFixture {
+            let fixture = CleanListFixture()
 
-    XCTAssertNil(coordinator.tableView(tableView, pasteboardWriterForRow: -1))
-    XCTAssertNil(coordinator.tableView(tableView, pasteboardWriterForRow: 0))
-  }
+            fixture.tableView.allowsMultipleSelection = true
+            fixture.tableView.addTableColumn(.init(identifier: .init("file")))
+            fixture.tableView.dataSource = fixture.coordinator
+            fixture.tableView.delegate = fixture.coordinator
+            fixture.tableView.reloadData()
+            fixture.tableView.selectRowIndexes([0], byExtendingSelection: false)
+            return fixture
+          }
 
-  func testDragSelectsClickedRows()
-  {
-    let model = CleanData()
+          for rows: IndexSet in [[1], [0, 1]] {
+            it("replaces the selection with dragged rows \(Array(rows))",
+               using: list) { fixture in
+              XCTAssertEqual(fixture.tableView.numberOfRows, 2)
+              XCTAssertEqual(fixture.tableView.selectedRowIndexes, IndexSet([0]))
 
-    model.items = [
-      .init(path: "foo.txt", ignored: false),
-      .init(path: "bar.txt", ignored: false),
-    ]
+              fixture.coordinator.tableView(fixture.tableView,
+                                            draggingSession: DummyDraggingSession(),
+                                            willBeginAt: .zero,
+                                            forRowIndexes: rows)
 
-    var selection = Set<String>()
-    let list = CleanList(data: model,
-                         selection: Binding(get: { selection },
-                                            set: { selection = $0 }),
-                         delegate: nil,
-                         fileURLForPath: { URL(fileURLWithPath: "/tmp/repo/\($0)") })
-    let coordinator = list.makeCoordinator()
-    let tableView = NSTableView()
+              XCTAssertEqual(fixture.tableView.selectedRowIndexes, rows)
+            }
+          }
+        }
+      }
 
-    tableView.allowsMultipleSelection = true
-    tableView.addTableColumn(.init(identifier: .init("file")))
-    tableView.dataSource = coordinator
-    tableView.delegate = coordinator
-    tableView.reloadData()
-    tableView.selectRowIndexes([0], byExtendingSelection: false)
-    XCTAssertEqual(tableView.numberOfRows, 2)
-    XCTAssertEqual(tableView.selectedRowIndexes, IndexSet([0]))
+      describe("ending a drag") {
+        context("after moving files") {
+          let list = MainActorFixture {
+            let fixture = CleanListFixture()
 
-    coordinator.tableView(tableView,
-                          draggingSession: DummyDraggingSession(),
-                          willBeginAt: .zero,
-                          forRowIndexes: [1])
+            fixture.selection = ["foo.txt"]
+            return fixture
+          }
 
-    XCTAssertEqual(tableView.selectedRowIndexes, IndexSet([1]))
-  }
+          it("clears the selection and refreshes the list",
+             using: list) { fixture in
+            let refresh = self.expectation(description: "refresh called")
 
-  func testDragMoveTriggersRefresh()
-  {
-    let model = CleanData()
-    model.items = [.init(path: "foo.txt", ignored: false)]
+            fixture.delegate.onRefresh = {
+              refresh.fulfill()
+            }
 
-    var selection = Set<String>()
-    let refreshExpectation = expectation(description: "refresh called")
-    let delegate = CleanPanelDelegateMock()
+            fixture.coordinator.tableView(fixture.tableView,
+                                          draggingSession: DummyDraggingSession(),
+                                          endedAt: .zero,
+                                          operation: .move)
 
-    delegate.onRefresh = { refreshExpectation.fulfill() }
-
-    let list = CleanList(data: model,
-                         selection: Binding(get: { selection },
-                                            set: { selection = $0 }),
-                         delegate: delegate,
-                         fileURLForPath: { URL(fileURLWithPath: "/tmp/repo/\($0)") })
-    let coordinator = list.makeCoordinator()
-    let tableView = NSTableView()
-
-    coordinator.tableView(tableView,
-                          draggingSession: DummyDraggingSession(),
-                          endedAt: .zero,
-                          operation: .move)
-
-    wait(for: [refreshExpectation], timeout: 1.0)
+            self.wait(for: [refresh], timeout: 1.0)
+            XCTAssertTrue(fixture.selection.isEmpty)
+          }
+        }
+      }
+    }
   }
 }

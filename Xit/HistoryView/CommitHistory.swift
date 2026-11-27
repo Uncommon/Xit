@@ -193,7 +193,7 @@ final class CommitHistory<C: Commit>: @unchecked Sendable
     }
 
     if startProcessing {
-      DispatchQueue.global(qos: .utility).async {
+      DispatchQueue.global(qos: .userInitiated).async {
         if let queue = queue {
           queue.executeTask {
             self.processBatch()
