@@ -1,6 +1,6 @@
 import Foundation
 
-public enum WhitespaceSetting: String, CaseIterable
+public enum WhitespaceSetting: String, CaseIterable, Sendable
 {
   case showAll
   case ignoreEOL

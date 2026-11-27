@@ -162,3 +162,246 @@ class XTRepositoryHunkTest: XTTest
     XCTAssertEqual(status.1, DeltaStatus.unmodified)
   }
 }
+
+final class LineSelectionRepositoryTests: XTTest
+{
+  private let path = "selected.txt"
+  private var url: URL { repository.repoURL.appendingPathComponent(path) }
+
+  private func write(_ text: String) throws
+  { try Data(text.utf8).write(to: url) }
+
+  private func seed(_ old: String, new: String?) throws
+  {
+    try write(old)
+    try repository.stage(file: path)
+    try repository.index?.refresh()
+    try repository.commit(message: "baseline", amend: false)
+    if let new { try write(new) }
+    else { try FileManager.default.removeItem(at: url) }
+  }
+
+  private func snapshot(_ context: LineDiffContext = .workspace,
+                        whitespace: WhitespaceSetting = .showAll) throws -> LineDiffSnapshot
+  {
+    try XCTUnwrap(repository.lineSnapshot(path: path, context: context,
+                                          whitespace: whitespace, contextLines: 2))
+  }
+
+  private func request(_ snapshot: LineDiffSnapshot, _ action: LineDiffAction,
+                       hunk: Int = 0,
+                       type: DiffLineType? = nil,
+                       indices: [Int]? = nil) throws -> SelectedLineRequest
+  {
+    let rows = snapshot.hunks[hunk].rows.enumerated().compactMap { index, row -> String? in
+      row.isChange && (type == nil || row.key.type == type) && (indices == nil || indices!.contains(index))
+        ? "\(hunk):\(index)" : nil
+    }
+    return try snapshot.request(action: action, hunk: hunk, rows: rows)
+  }
+
+  private func indexBytes() -> Data?
+  { repository.stagedBlob(file: path)?.makeData() }
+
+  func testStageAndUnstageOnlySelectedReplacementSide() throws
+  {
+    try seed("old\n", new: "new\n")
+    try repository.applyLineSelection(request(snapshot(), .stage, type: .addition))
+    XCTAssertEqual(indexBytes(), Data("old\nnew\n".utf8))
+    XCTAssertEqual(try Data(contentsOf: url), Data("new\n".utf8))
+    try repository.applyLineSelection(request(snapshot(.index), .unstage))
+    XCTAssertEqual(indexBytes(), Data("old\n".utf8))
+    XCTAssertEqual(try Data(contentsOf: url), Data("new\n".utf8))
+  }
+
+  func testDiscardRestoresOnlySelectedDeletion() throws
+  {
+    try seed("old\n", new: "new\n")
+    try repository.applyLineSelection(request(snapshot(), .discard, type: .deletion))
+    XCTAssertEqual(try Data(contentsOf: url), Data("old\nnew\n".utf8))
+    XCTAssertEqual(indexBytes(), Data("old\n".utf8))
+  }
+
+  func testPartialNewFileAndFullUnstage() throws
+  {
+    try write("one\ntwo\n")
+    try repository.applyLineSelection(request(snapshot(), .stage, indices: [0]))
+    XCTAssertEqual(indexBytes(), Data("one\n".utf8))
+    XCTAssertEqual(try Data(contentsOf: url), Data("one\ntwo\n".utf8))
+    try repository.applyLineSelection(request(snapshot(.index), .unstage))
+    XCTAssertNil(indexBytes())
+    XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+  }
+
+  func testPartialAndCompleteUntrackedDiscard() throws
+  {
+    try write("one\ntwo\n")
+    try repository.applyLineSelection(request(snapshot(), .discard, indices: [0]))
+    XCTAssertEqual(try Data(contentsOf: url), Data("two\n".utf8))
+    XCTAssertNil(indexBytes())
+    try repository.applyLineSelection(request(snapshot(), .discard))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    XCTAssertNil(indexBytes())
+  }
+
+  func testPartialDeletedFileStageAndUnstage() throws
+  {
+    try seed("one\ntwo\n", new: nil)
+    try repository.applyLineSelection(request(snapshot(), .stage, indices: [0]))
+    XCTAssertEqual(indexBytes(), Data("two\n".utf8))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    try repository.applyLineSelection(request(snapshot(.index), .unstage))
+    XCTAssertEqual(indexBytes(), Data("one\ntwo\n".utf8))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    try repository.applyLineSelection(request(snapshot(), .stage))
+    XCTAssertNil(indexBytes())
+    try repository.applyLineSelection(request(snapshot(.index), .unstage, indices: [0]))
+    XCTAssertEqual(indexBytes(), Data("one\n".utf8))
+  }
+
+  func testPartialDeletedFileDiscardCreatesOnlySelectedLines() throws
+  {
+    try seed("one\ntwo\n", new: nil)
+    try repository.applyLineSelection(request(snapshot(), .discard, indices: [1]))
+    XCTAssertEqual(try Data(contentsOf: url), Data("two\n".utf8))
+    XCTAssertEqual(indexBytes(), Data("one\ntwo\n".utf8))
+  }
+
+  func testExecutableModeAndUnterminatedBytesSurvive() throws
+  {
+    try write("old\r\nlast")
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    try repository.stage(file: path)
+    try repository.index?.refresh()
+    try repository.commit(message: "executable baseline", amend: false)
+    try write("new\r\nlast")
+    try repository.applyLineSelection(request(snapshot(), .stage))
+    XCTAssertEqual(indexBytes(), Data("new\r\nlast".utf8))
+    XCTAssertEqual(GitIndex(repository: repository.gitRepo)?.entry(at: path)?.gitEntry.mode, 0o100755)
+    try repository.applyLineSelection(request(snapshot(.index), .unstage))
+    XCTAssertEqual(indexBytes(), Data("old\r\nlast".utf8))
+    try repository.applyLineSelection(request(snapshot(), .discard))
+    let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+    XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o755)
+  }
+
+  func testStaleWorkspaceIndexAndHeadRejectWithoutWrites() throws
+  {
+    try seed("old\n", new: "new\n")
+    let stale = try request(snapshot(), .stage)
+    try write("external\n")
+    XCTAssertThrowsError(try repository.applyLineSelection(stale))
+    XCTAssertEqual(indexBytes(), Data("old\n".utf8))
+    XCTAssertEqual(try Data(contentsOf: url), Data("external\n".utf8))
+    let staleIndex = try request(snapshot(), .discard)
+    try repository.stage(file: path)
+    XCTAssertThrowsError(try repository.applyLineSelection(staleIndex))
+    XCTAssertEqual(try Data(contentsOf: url), Data("external\n".utf8))
+    try write("more\n")
+    let staleHead = try request(snapshot(), .stage)
+    try repository.index?.refresh()
+    try repository.commit(message: "head changed", amend: false)
+    XCTAssertThrowsError(try repository.applyLineSelection(staleHead))
+    XCTAssertEqual(indexBytes(), Data("external\n".utf8))
+  }
+
+  func testAmendUsesParentInsteadOfHead() throws
+  {
+    try seed("parent\n", new: "head\n")
+    try repository.stage(file: path)
+    try repository.index?.refresh()
+    try repository.commit(message: "head", amend: false)
+    let diff = try snapshot(.amend)
+    XCTAssertEqual(diff.old?.data, Data("parent\n".utf8))
+    try repository.applyLineSelection(request(diff, .unstage))
+    XCTAssertEqual(indexBytes(), Data("parent\n".utf8))
+    XCTAssertEqual(try Data(contentsOf: url), Data("head\n".utf8))
+  }
+
+  func testUnsupportedAttributesEncodingAndSymlinks() throws
+  {
+    try seed("old\n", new: "new\n")
+    let attributes = repository.repoURL.appendingPathComponent(".gitattributes")
+    try Data("selected.txt filter=example\n".utf8).write(to: attributes)
+    XCTAssertNil(try repository.lineSnapshot(path: path, context: .workspace))
+    try FileManager.default.removeItem(at: attributes)
+    try Data([0xff, 0xfe, 0x61, 0x00]).write(to: url)
+    XCTAssertNil(try repository.lineSnapshot(path: path, context: .workspace))
+    try FileManager.default.removeItem(at: url)
+    try FileManager.default.createSymbolicLink(atPath: url.path, withDestinationPath: "file1.txt")
+    XCTAssertNil(try? repository.lineSnapshot(path: path, context: .workspace))
+  }
+
+  func testSelectionPreservationAcrossAnEarlierInsertion() throws
+  {
+    let old = (1...30).map { "line \($0)\n" }.joined()
+    let new = old.replacingOccurrences(of: "line 2\n", with: "line 2\nextra\n")
+      .replacingOccurrences(of: "line 28\n", with: "changed\n")
+    try seed(old, new: new)
+    let before = try snapshot()
+    XCTAssertEqual(before.hunks.count, 2)
+    let first = try request(before, .stage)
+    let later = try request(before, .stage, hunk: 1)
+    let result = try first.result()
+    try repository.applyLineSelection(first)
+    let after = try snapshot()
+    let mapping = after.remappedSelection(after: first, result: result, rows: Array(later.rows))
+    XCTAssertEqual(mapping.count, later.rows.count)
+    let next = try after.request(action: .stage, hunk: 0, rows: Array(mapping.values))
+    try repository.applyLineSelection(next)
+    XCTAssertEqual(indexBytes(), Data(new.utf8))
+  }
+}
+
+extension LineSelectionRepositoryTests
+{
+  func testRenamesAreExcludedInWorkspaceIndexAndAmend() throws
+  {
+    try seed("body\n", new: "body\n")
+    let moved = repository.repoURL.appendingPathComponent("moved.txt")
+    try FileManager.default.moveItem(at: url, to: moved)
+    XCTAssertNil(try repository.lineSnapshot(path: "moved.txt", context: .workspace))
+    XCTAssertNil(try repository.lineSnapshot(path: path, context: .workspace))
+    try repository.stage(file: path)
+    try repository.stage(file: "moved.txt")
+    XCTAssertNil(try repository.lineSnapshot(path: "moved.txt", context: .index))
+    try repository.index?.refresh()
+    try repository.commit(message: "renamed", amend: false)
+    XCTAssertNil(try repository.lineSnapshot(path: "moved.txt", context: .amend))
+  }
+}
+
+
+extension LineSelectionRepositoryTests
+{
+  func testLockedIndexDoesNotPersistSelectedChanges() throws
+  {
+    try seed("old\n", new: "new\n")
+    let operation = try request(snapshot(), .stage)
+    let indexURL = repository.repoURL.appendingPathComponent(".git/index")
+    let originalIndex = try Data(contentsOf: indexURL)
+    let lock = repository.repoURL.appendingPathComponent(".git/index.lock")
+    try Data().write(to: lock)
+    defer { try? FileManager.default.removeItem(at: lock) }
+    XCTAssertThrowsError(try repository.applyLineSelection(operation))
+    XCTAssertEqual(try Data(contentsOf: indexURL), originalIndex)
+    XCTAssertEqual(indexBytes(), Data("old\n".utf8))
+    XCTAssertEqual(try Data(contentsOf: url), Data("new\n".utf8))
+  }
+
+  func testPendingFileDeletionRejectsChangedContentAndMode() throws
+  {
+    try write("one\ntwo\n")
+    let deletion = try request(snapshot(), .discard)
+    XCTAssertNil(try deletion.result().version)
+    try write("one\ntwo\nexternal\n")
+    XCTAssertThrowsError(try repository.applyLineSelection(deletion))
+    XCTAssertEqual(try Data(contentsOf: url), Data("one\ntwo\nexternal\n".utf8))
+    let changedMode = try request(snapshot(), .discard)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                         ofItemAtPath: url.path)
+    XCTAssertThrowsError(try repository.applyLineSelection(changedMode))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    XCTAssertNil(indexBytes())
+  }
+}

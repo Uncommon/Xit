@@ -6,6 +6,8 @@ protocol HunkStaging: AnyObject
   func stage(hunk: any DiffHunk)
   func unstage(hunk: any DiffHunk)
   func discard(hunk: any DiffHunk)
+  func apply(selection: SelectedLineRequest,
+             completion: @escaping @MainActor (Error?) -> Void)
 }
 
 /// Manages a WebView for displaying text file diffs.
@@ -17,16 +19,25 @@ final class FileDiffController: WebViewController,
   weak var repo: (any FileContents & CommitReferencing)?
   var stagingType: StagingType = .none
   var patch: (any Patch)?
+  var lineSnapshot: LineDiffSnapshot?
+  var currentFileSelection: FileSelection?
+  var lineBusy = false
+  var lineApplying = false
+  var pendingLineSelection: PendingLineSelection?
   
   fileprivate var isLoaded_internal = false
   
   public var whitespace = UserDefaults.xit.whitespace
   {
-    didSet { configureDiffMaker() }
+    didSet {
+      if whitespace != oldValue { resetLineSelection(); configureDiffMaker() }
+    }
   }
   public var contextLines = UInt(UserDefaults.xit.contextLines)
   {
-    didSet { configureDiffMaker() }
+    didSet {
+      if contextLines != oldValue { resetLineSelection(); configureDiffMaker() }
+    }
   }
   var diffMaker: PatchMaker?
   {
@@ -137,6 +148,7 @@ final class FileDiffController: WebViewController,
   
   func reloadDiff()
   {
+    if renderLineDiffIfAvailable() { return }
     guard let diffMaker = diffMaker,
           let patch = diffMaker.makePatch()
     else {
@@ -190,6 +202,11 @@ final class FileDiffController: WebViewController,
   
   func loadOrNotify(diffResult: PatchMaker.PatchResult?)
   {
+    if case .diff = diffResult {} else {
+      resetLineSelection()
+      self.patch = nil
+      diffMaker = nil
+    }
     if let diffResult = diffResult {
       switch diffResult {
         case .noDifference:
@@ -270,6 +287,15 @@ final class FileDiffController: WebViewController,
       }
     }
   }
+
+  override nonisolated func webMessage(_ params: [String: Any])
+  {
+    if params["action"] as? String == "lineSelection" {
+      guard let message = LineSelectionMessage(params) else { return }
+      DispatchQueue.main.async { [weak self] in self?.handleLineMessage(message) }
+    }
+    else { super.webMessage(params) }
+  }
 }
 
 extension FileDiffController: FileContentLoading
@@ -284,12 +310,21 @@ extension FileDiffController: FileContentLoading
 
   public func clear()
   {
+    resetLineSelection()
+    currentFileSelection = nil
+    patch = nil
+    diffMaker = nil
     load(html: "")
     isLoaded = false
   }
   
   public func load(selection: [FileSelection])
   {
+    if selection.count != 1 || selection.first != currentFileSelection {
+      resetLineSelection()
+    }
+    else if lineApplying { return }
+    currentFileSelection = selection.count == 1 ? selection[0] : nil
     switch selection.count {
       case 0:
         clear()
@@ -299,6 +334,8 @@ extension FileDiffController: FileContentLoading
         loadOrNotify(diffResult:
             selection[0].fileList.diffForFile(selection[0].path))
       default:
+        patch = nil
+        diffMaker = nil
         loadNotice(.multipleItemsSelected)
     }
   }
