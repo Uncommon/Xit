@@ -564,6 +564,41 @@ final class LineSelectionUITests: Rundown.TestCase
             try String(contentsOf: url, encoding: .utf8),
             "one\ntwo\nexternal\n")
         }
+
+        it("ignores an outdated file deletion confirmation and permits a new action",
+           using: repositories) {
+          fixture in
+          let name = "line-selection-stale-delete.txt"
+          let url = fixture.env.repoURL.appendingPathComponent(name)
+          try "one\ntwo\n".write(to: url, atomically: true, encoding: .utf8)
+          try fixture.openLineSelectionFile(name)
+          let first = Window.window.webViews.checkBoxes["Added line 1"]
+          let second = Window.window.webViews.checkBoxes["Added line 2"]
+          XCTAssertTrue(first.waitForExistence(timeout: 5))
+          first.click()
+          XCUIElement.perform(withKeyModifiers: .command) { second.click() }
+          fixture.lineAction("Discard Lines").firstMatch.click()
+          let sheet = Window.window.sheets.firstMatch
+          XCTAssertTrue(sheet.buttons["Delete File"].waitForExistence(timeout: 3))
+
+          let external = "one\ntwo\nexternal\n"
+          try external.write(to: url, atomically: true, encoding: .utf8)
+          let added = Window.window.webViews.checkBoxes["Added line 3"]
+          XCTAssertTrue(added.waitForExistence(timeout: 5))
+          sheet.buttons["Delete File"].click()
+          XCTAssertTrue(sheet.waitForNonExistence(timeout: 3))
+          XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), external)
+          XCTAssertTrue(
+            fixture.lineAction("Stage Lines").firstMatch.waitForNonExistence(
+              timeout: 3))
+          let staged = StagedFileList.fileRow(named: name)
+          XCTAssertFalse(staged.exists)
+
+          added.click()
+          fixture.lineAction("Stage Lines").firstMatch.click()
+          fixture.expectIndex("external\n", path: name)
+          XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), external)
+        }
       }
     }
   }

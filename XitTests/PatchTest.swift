@@ -444,7 +444,6 @@ private final class LineSelectionWebFixture
     renderer = controller
     web = WKWebView(frame: .init(x: 0, y: 0, width: 950, height: 650))
     navigation = Navigation()
-    navigation.loaded = testCase.expectation(description: "Diff HTML loaded")
     web.navigationDelegate = navigation
     window = NSWindow(
       contentRect: web.frame, styleMask: [.titled], backing: .buffered,
@@ -453,13 +452,7 @@ private final class LineSelectionWebFixture
     controller.view = NSView(frame: web.frame)
     controller.webView = web
     window.makeKeyAndOrderFront(nil)
-    web.loadHTMLString(
-      controller.lineDiffHTML(snapshot), baseURL: WebViewController.baseURL)
-    await testCase.fulfillment(of: [navigation.loaded], timeout: 10)
-    let ready =
-      try await web.evaluateJavaScript("Boolean(window.diffLineSelection)")
-      as? Bool
-    XCTAssertEqual(ready, true)
+    try await display(snapshot)
     // Synthetic events exercise the browser's listeners and native DOM ranges;
     // OS pointer capture is covered by the application UI workflows.
     _ = try await web.evaluateJavaScript(
@@ -497,6 +490,38 @@ private final class LineSelectionWebFixture
       void 0;
       """)
     return snapshot
+  }
+
+  func display(_ snapshot: LineDiffSnapshot) async throws
+  {
+    await navigate {
+      web.loadHTMLString(renderer.lineDiffHTML(snapshot),
+                         baseURL: WebViewController.baseURL)
+    }
+    
+    let ready =
+      try await web.evaluateJavaScript("Boolean(window.diffLineSelection)")
+      as? Bool
+    
+    XCTAssertEqual(ready, true)
+  }
+
+  func navigate(_ load: () -> Void) async
+  {
+    navigation.loaded = testCase.expectation(description: "Diff HTML loaded")
+    load()
+    await testCase.fulfillment(of: [navigation.loaded], timeout: 10)
+  }
+
+  func connectController(snapshot: LineDiffSnapshot, delegate: any HunkStaging)
+  {
+    renderer.lineSnapshot = snapshot
+    renderer.stagingDelegate = delegate
+    
+    let handler = WebViewController.ControllerMessageHandler()
+    
+    handler.controller = renderer
+    web.configuration.userContentController.add(handler, name: "controller")
   }
 
   func run(_ script: String) async throws
@@ -831,6 +856,9 @@ final class LineSelectionMessageTests: Rundown.TestCase
   private final class Delegate: HunkStaging
   {
     var applied: [SelectedLineRequest] = []
+    var defersCompletion = false
+    var completions: [@MainActor (Error?) -> Void] = []
+    var didApply: (() -> Void)?
     func stage(hunk: any DiffHunk) {}
     func unstage(hunk: any DiffHunk) {}
     func discard(hunk: any DiffHunk) {}
@@ -840,7 +868,9 @@ final class LineSelectionMessageTests: Rundown.TestCase
     )
     {
       applied.append(selection)
-      completion(nil)
+      if defersCompletion { completions.append(completion) }
+      else { completion(nil) }
+      didApply?()
     }
   }
 
@@ -924,6 +954,126 @@ final class LineSelectionMessageTests: Rundown.TestCase
           controller.load(selection: [])
           controller.handleLineMessage(message)
           XCTAssertTrue(delegate.applied.isEmpty)
+        }
+      }
+    }
+  }
+
+  func testActionCompletion() async throws
+  {
+    let pages = MainActorFixture {
+      LineSelectionWebFixture(testCase: self)
+    } cleanup: { page in
+      page.close()
+    }
+
+    try await spec("Pending line actions") {
+      context("when an action fails") {
+        it(
+          "ignores duplicate requests, restores controls, and retries the same selection once",
+          using: pages
+        ) { page in
+          let snapshot = try await page.load()
+          let delegate = Delegate()
+          delegate.defersCompletion = true
+          page.connectController(snapshot: snapshot, delegate: delegate)
+          let submitted = self.expectation(description: "First action submitted")
+          delegate.didApply = { submitted.fulfill() }
+          try await page.run(
+            "testGutter('0:1'); document.querySelector('[data-line-action=stage]').click()")
+          await self.fulfillment(of: [submitted], timeout: 5)
+          XCTAssertTrue(page.renderer.lineBusy)
+          XCTAssertTrue(page.renderer.lineApplying)
+          let pending = try XCTUnwrap(page.renderer.pendingLineSelection)
+          let duplicate = try XCTUnwrap(LineSelectionMessage([
+            "action": "lineSelection", "operation": "stage",
+            "generation": snapshot.generation.uuidString, "hunk": 0,
+            "rows": Array(pending.request.rows), "selection": pending.selected,
+            "scrollY": 0.0,
+          ]))
+          page.renderer.handleLineMessage(duplicate)
+          try await page.run("document.querySelector('[data-line-action=stage]').click()")
+          XCTAssertEqual(delegate.applied.count, 1)
+          let disabled = try await page.web.evaluateJavaScript(
+            "[...document.querySelectorAll('[data-line-action], .line-clear')].every(button => button.disabled)"
+          ) as? Bool
+          XCTAssertEqual(disabled, true)
+
+          let failed = try XCTUnwrap(delegate.completions.first)
+          delegate.completions.removeFirst()
+          failed(RepoError.patchMismatch)
+          XCTAssertFalse(page.renderer.lineBusy)
+          XCTAssertFalse(page.renderer.lineApplying)
+          XCTAssertNil(page.renderer.pendingLineSelection)
+          try await page.assertRows(["0:1"])
+          let enabled = try await page.web.evaluateJavaScript(
+            "[...document.querySelectorAll('[data-line-action], .line-clear')].every(button => !button.disabled)"
+          ) as? Bool
+          XCTAssertEqual(enabled, true)
+
+          let retried = self.expectation(description: "Retry submitted")
+          delegate.didApply = { retried.fulfill() }
+          try await page.run("document.querySelector('[data-line-action=stage]').click()")
+          await self.fulfillment(of: [retried], timeout: 5)
+          XCTAssertEqual(delegate.applied.count, 2)
+          XCTAssertEqual(delegate.applied[1].rows, pending.request.rows)
+          let completed = try XCTUnwrap(delegate.completions.first)
+          delegate.completions.removeFirst()
+          completed(nil)
+          XCTAssertFalse(page.renderer.lineBusy)
+          XCTAssertFalse(page.renderer.lineApplying)
+          XCTAssertEqual(page.renderer.pendingLineSelection?.selected, ["0:1"])
+          XCTAssertTrue(delegate.completions.isEmpty)
+        }
+      }
+
+      context("after navigation replaces a pending action") {
+        it(
+          "clears the old selection and ignores its completion while a new action is pending",
+          using: pages
+        ) { page in
+          let snapshot = try await page.load()
+          let delegate = Delegate()
+          delegate.defersCompletion = true
+          page.connectController(snapshot: snapshot, delegate: delegate)
+          let submitted = self.expectation(description: "Old action submitted")
+          delegate.didApply = { submitted.fulfill() }
+          try await page.run(
+            "testGutter('0:1'); document.querySelector('[data-line-action=stage]').click()")
+          await self.fulfillment(of: [submitted], timeout: 5)
+
+          let next = try LineDiffSnapshot(
+            path: "other.txt", old: .init(data: Data("before\n".utf8)),
+            new: .init(data: Data("after\n".utf8)))
+          await page.navigate { page.renderer.load(selection: []) }
+          XCTAssertNil(page.renderer.pendingLineSelection)
+          XCTAssertFalse(page.renderer.lineBusy)
+          page.renderer.lineSnapshot = next
+          try await page.display(next)
+          try await page.assertRows([])
+          let current = self.expectation(description: "New action submitted")
+          delegate.didApply = { current.fulfill() }
+          try await page.run(
+            "document.querySelector('[data-row=\"0:1\"] .gutter-control').click(); document.querySelector('[data-line-action=stage]').click()")
+          await self.fulfillment(of: [current], timeout: 5)
+          XCTAssertEqual(delegate.applied.count, 2)
+          let previous = try XCTUnwrap(delegate.completions.first)
+          delegate.completions.removeFirst()
+          previous(RepoError.patchMismatch)
+          XCTAssertTrue(page.renderer.lineBusy)
+          XCTAssertTrue(page.renderer.lineApplying)
+          XCTAssertEqual(
+            page.renderer.pendingLineSelection?.request.snapshot.generation,
+            next.generation)
+          let stillDisabled = try await page.web.evaluateJavaScript(
+            "document.querySelector('[data-line-action=stage]').disabled") as? Bool
+          XCTAssertEqual(stillDisabled, true)
+          let completed = try XCTUnwrap(delegate.completions.first)
+          delegate.completions.removeFirst()
+          completed(RepoError.patchMismatch)
+          XCTAssertFalse(page.renderer.lineBusy)
+          XCTAssertFalse(page.renderer.lineApplying)
+          try await page.assertRows(["0:1"])
         }
       }
     }

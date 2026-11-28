@@ -22,6 +22,7 @@ class XTRepositoryHunkTest: XTTest
   func readLoremIndexText() -> String?
   {
     var encoding = String.Encoding.utf8
+
     guard let indexData = repository.stagedBlob(file: loremName)?.makeData()
     else { return nil }
     
@@ -165,6 +166,20 @@ class XTRepositoryHunkTest: XTTest
   }
 }
 
+private struct SelectionRefresh
+{
+  let old, new: String
+  let before, after: LineDiffSnapshot
+  let first, later: SelectedLineRequest
+  let result: SelectedLineResult
+
+  var mapping: [String: String]
+  {
+    after.remappedSelection(after: first, result: result,
+                            rows: Array(first.rows.union(later.rows)))
+  }
+}
+
 @MainActor
 private final class LineSelectionRepositoryFixture
 {
@@ -178,8 +193,10 @@ private final class LineSelectionRepositoryFixture
   init() throws
   {
     XTRepository.initialize()
+
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("LineSelection-" + UUID().uuidString)
+
     try FileManager.default.createDirectory(
       at: root,
       withIntermediateDirectories: true)
@@ -244,10 +261,101 @@ private final class LineSelectionRepositoryFixture
         && (indices == nil || indices!.contains(index))
         ? "\(hunk):\(index)" : nil
     }
+
     return try snapshot.request(action: action, hunk: hunk, rows: rows)
   }
 
   func indexBytes() -> Data? { repository.stagedBlob(file: path)?.makeData() }
+
+  func seedExecutableReplacement() throws
+  {
+    try write("old\r\nlast")
+    try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                         ofItemAtPath: url.path)
+    try repository.stage(file: path)
+    try repository.index?.refresh()
+    try repository.commit(message: "executable baseline", amend: false)
+    try write("new\r\nlast")
+  }
+
+  func discardWithMetadata() throws -> (name: String, value: Data)
+  {
+    let name = "com.example.xit.line-selection"
+    let value = Data([0, 1, 2, 255])
+
+    try seed("old\n", new: "old\nfirst\nsecond\n")
+    try FileManager.default.setAttributes([.posixPermissions: 0o751],
+                                         ofItemAtPath: url.path)
+    XCTAssertEqual(value.withUnsafeBytes {
+      setxattr(url.path, name, $0.baseAddress, $0.count, 0, 0)
+    }, 0)
+    try repository.applyLineSelection(
+      request(snapshot(), .discard, indices: [1]))
+    return (name, value)
+  }
+
+  func withReadOnlyDirectory(_ body: () throws -> Void) throws
+  {
+    let directory = repository.repoURL.path
+    let attributes = try FileManager.default.attributesOfItem(atPath: directory)
+    let permissions = try XCTUnwrap(attributes[.posixPermissions])
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o555],
+                                         ofItemAtPath: directory)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: permissions],
+                                             ofItemAtPath: directory)
+    }
+    try body()
+  }
+
+  func renameFile(context: LineDiffContext) throws -> String
+  {
+    let name = "moved.txt"
+    let moved = repository.repoURL.appendingPathComponent(name)
+
+    try seed("body\n", new: "body\n")
+    try FileManager.default.moveItem(at: url, to: moved)
+    if context != .workspace {
+      try repository.stage(file: path)
+      try repository.stage(file: name)
+    }
+    if context == .amend {
+      try repository.index?.refresh()
+      try repository.commit(message: "renamed", amend: false)
+    }
+    return name
+  }
+
+  func selectionRefresh(_ action: LineDiffAction) throws -> SelectionRefresh
+  {
+    let old = (1...30).map {
+      $0.isMultiple(of: 7) ? "repeat\n" : "line \($0)\n"
+    }.joined()
+    let new = old.replacingOccurrences(of: "line 2\n",
+                                       with: "line 2\nrepeat\n")
+                 .replacingOccurrences(of: "line 27\n",
+                                       with: "repeat\n")
+    let context: LineDiffContext = action == .unstage ? .index : .workspace
+
+    try seed(old, new: new)
+    if action == .unstage {
+      try repository.stage(file: path)
+      try repository.index?.refresh()
+    }
+
+    let before = try snapshot(context)
+    let first = try request(before, action)
+    let later = try request(before, action, hunk: 1)
+    let result = try first.result()
+
+    try repository.applyLineSelection(first)
+
+    let after = try snapshot(context)
+
+    return .init(old: old, new: new, before: before, after: after,
+                 first: first, later: later, result: result)
+  }
 }
 
 @MainActor
@@ -263,15 +371,22 @@ final class LineSelectionRepositoryTests: Rundown.TestCase
   {
     try spec("Selected-line index operations") {
       context("with a replacement") {
-        it(
-          "stages and unstages one replacement side without modifying the workspace",
-          using: repositories
-        ) { fixture in
+        it("stages only the added side without modifying the workspace",
+           using: repositories) {
+          fixture in
           try fixture.seed("old\n", new: "new\n")
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(), .stage, type: .addition))
           XCTAssertEqual(fixture.indexBytes(), Data("old\nnew\n".utf8))
           XCTAssertEqual(try Data(contentsOf: fixture.url), Data("new\n".utf8))
+        }
+
+        it("unstages the added side without modifying the workspace",
+           using: repositories) {
+          fixture in
+          try fixture.seed("old\n", new: "new\n")
+          try fixture.repository.applyLineSelection(
+            fixture.request(fixture.snapshot(), .stage, type: .addition))
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(.index), .unstage))
           XCTAssertEqual(fixture.indexBytes(), Data("old\n".utf8))
@@ -279,70 +394,96 @@ final class LineSelectionRepositoryTests: Rundown.TestCase
         }
       }
 
-      context("with new or deleted files") {
-        it(
-          "stages partial additions and removes a fully unstaged new entry",
-          using: repositories
-        ) { fixture in
+      context("with a new file") {
+        it("stages only the selected addition", using: repositories) {
+          fixture in
           try fixture.write("one\ntwo\n")
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(), .stage, indices: [0]))
           XCTAssertEqual(fixture.indexBytes(), Data("one\n".utf8))
-          XCTAssertEqual(
-            try Data(contentsOf: fixture.url), Data("one\ntwo\n".utf8))
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("one\ntwo\n".utf8))
+        }
+
+        it("removes the entry when all staged lines are unstaged",
+           using: repositories) {
+          fixture in
+          try fixture.write("one\ntwo\n")
+          try fixture.repository.applyLineSelection(
+            fixture.request(fixture.snapshot(), .stage, indices: [0]))
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(.index), .unstage))
           XCTAssertNil(fixture.indexBytes())
-          XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.url.path))
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("one\ntwo\n".utf8))
         }
+      }
 
-        it(
-          "stages and restores only the selected deleted lines",
-          using: repositories
-        ) { fixture in
+      context("with a deleted file") {
+        it("stages only the selected deletion", using: repositories) {
+          fixture in
           try fixture.seed("one\ntwo\n", new: nil)
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(), .stage, indices: [0]))
           XCTAssertEqual(fixture.indexBytes(), Data("two\n".utf8))
           XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.url.path))
+        }
+
+        it("restores a partially staged deletion to the index",
+           using: repositories) {
+          fixture in
+          try fixture.seed("one\ntwo\n", new: nil)
+          try fixture.repository.applyLineSelection(
+            fixture.request(fixture.snapshot(), .stage, indices: [0]))
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(.index), .unstage))
           XCTAssertEqual(fixture.indexBytes(), Data("one\ntwo\n".utf8))
           XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.url.path))
+        }
+
+        it("removes a fully staged deletion from the index",
+           using: repositories) {
+          fixture in
+          try fixture.seed("one\ntwo\n", new: nil)
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(), .stage))
           XCTAssertNil(fixture.indexBytes())
+          XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.url.path))
+        }
+
+        it("restores only the selected line from a fully staged deletion",
+           using: repositories) {
+          fixture in
+          try fixture.seed("one\ntwo\n", new: nil)
+          try fixture.repository.applyLineSelection(
+            fixture.request(fixture.snapshot(), .stage))
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(.index), .unstage, indices: [0]))
           XCTAssertEqual(fixture.indexBytes(), Data("one\n".utf8))
+          XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.url.path))
         }
       }
 
       context("with executable and unterminated content") {
-        it("preserves executable modes and exact bytes", using: repositories) {
+        it("preserves the mode and exact bytes when staging",
+           using: repositories) {
           fixture in
-          try fixture.write("old\r\nlast")
-          try FileManager.default.setAttributes(
-            [.posixPermissions: 0o755], ofItemAtPath: fixture.url.path)
-          try fixture.repository.stage(file: fixture.path)
-          try fixture.repository.index?.refresh()
-          try fixture.repository.commit(
-            message: "executable baseline", amend: false)
-          try fixture.write("new\r\nlast")
+          try fixture.seedExecutableReplacement()
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(), .stage))
           XCTAssertEqual(fixture.indexBytes(), Data("new\r\nlast".utf8))
-          XCTAssertEqual(
-            GitIndex(repository: fixture.repository.gitRepo)?.entry(
-              at: fixture.path)?.gitEntry.mode, 0o100755)
+          XCTAssertEqual(GitIndex(repository: fixture.repository.gitRepo)?.entry(
+            at: fixture.path)?.gitEntry.mode, 0o100755)
+        }
+
+        it("preserves the mode and exact bytes when unstaging",
+           using: repositories) {
+          fixture in
+          try fixture.seedExecutableReplacement()
+          try fixture.repository.stage(file: fixture.path)
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(.index), .unstage))
           XCTAssertEqual(fixture.indexBytes(), Data("old\r\nlast".utf8))
-          try fixture.repository.applyLineSelection(
-            fixture.request(fixture.snapshot(), .discard))
-          let attrs = try FileManager.default.attributesOfItem(
-            atPath: fixture.url.path)
-          XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o755)
+          XCTAssertEqual(GitIndex(repository: fixture.repository.gitRepo)?.entry(
+            at: fixture.path)?.gitEntry.mode, 0o100755)
         }
       }
     }
@@ -352,39 +493,44 @@ final class LineSelectionRepositoryTests: Rundown.TestCase
   {
     try spec("Selected-line discard operations") {
       context("with replacement text") {
-        it(
-          "restores the deleted side while keeping the new text",
-          using: repositories
-        ) { fixture in
+        it("restores the deleted side while keeping the new text",
+           using: repositories) {
+          fixture in
           try fixture.seed("old\n", new: "new\n")
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(), .discard, type: .deletion))
-          XCTAssertEqual(
-            try Data(contentsOf: fixture.url), Data("old\nnew\n".utf8))
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("old\nnew\n".utf8))
           XCTAssertEqual(fixture.indexBytes(), Data("old\n".utf8))
         }
       }
 
-      context("with untracked or deleted files") {
-        it(
-          "preserves partial additions and removes a fully discarded untracked file",
-          using: repositories
-        ) { fixture in
+      context("with an untracked file") {
+        it("preserves the unselected additions", using: repositories) {
+          fixture in
           try fixture.write("one\ntwo\n")
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(), .discard, indices: [0]))
           XCTAssertEqual(try Data(contentsOf: fixture.url), Data("two\n".utf8))
           XCTAssertNil(fixture.indexBytes())
+        }
+
+        it("removes the file when its remaining lines are discarded",
+           using: repositories) {
+          fixture in
+          try fixture.write("one\ntwo\n")
+          try fixture.repository.applyLineSelection(
+            fixture.request(fixture.snapshot(), .discard, indices: [0]))
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(), .discard))
           XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.url.path))
           XCTAssertNil(fixture.indexBytes())
         }
+      }
 
-        it(
-          "recreates a deleted file with only the selected old lines",
-          using: repositories
-        ) { fixture in
+      context("with a deleted file") {
+        it("recreates the file with only the selected old lines",
+           using: repositories) {
+          fixture in
           try fixture.seed("one\ntwo\n", new: nil)
           try fixture.repository.applyLineSelection(
             fixture.request(fixture.snapshot(), .discard, indices: [1]))
@@ -393,64 +539,62 @@ final class LineSelectionRepositoryTests: Rundown.TestCase
         }
       }
 
-      context("with file metadata and write failures") {
-        it(
-          "preserves extended attributes and exact permissions",
-          using: repositories
-        ) { fixture in
-          try fixture.seed("old\n", new: "old\nfirst\nsecond\n")
-          try FileManager.default.setAttributes(
-            [.posixPermissions: 0o751],
-            ofItemAtPath: fixture.url.path)
-          let name = "com.example.xit.line-selection"
-          let value = Data([0, 1, 2, 255])
-          XCTAssertEqual(
-            value.withUnsafeBytes {
-              setxattr(fixture.url.path, name, $0.baseAddress, $0.count, 0, 0)
-            }, 0)
+      context("with executable and unterminated content") {
+        it("preserves the mode and exact bytes when discarding",
+           using: repositories) {
+          fixture in
+          try fixture.seedExecutableReplacement()
+          try fixture.repository.applyLineSelection(
+            fixture.request(fixture.snapshot(), .discard))
 
-          let operation = try fixture.request(
-            fixture.snapshot(), .discard, indices: [1])
-          try fixture.repository.applyLineSelection(operation)
-          XCTAssertEqual(
-            try Data(contentsOf: fixture.url), Data("old\nsecond\n".utf8))
-          XCTAssertEqual(fixture.indexBytes(), Data("old\n".utf8))
-          var restored = Data(count: value.count)
-          let count = restored.withUnsafeMutableBytes {
-            getxattr(fixture.url.path, name, $0.baseAddress, $0.count, 0, 0)
-          }
-          XCTAssertEqual(count, value.count)
-          XCTAssertEqual(restored, value)
           let attributes = try FileManager.default.attributesOfItem(
             atPath: fixture.url.path)
-          XCTAssertEqual(
-            (attributes[.posixPermissions] as? NSNumber)?.intValue,
-            0o751)
-        }
 
-        it(
-          "leaves the original file and index unchanged when replacement fails",
-          using: repositories
-        ) { fixture in
-          try fixture.seed("old\n", new: "new\n")
-          let operation = try fixture.request(fixture.snapshot(), .discard)
-          let directory = fixture.repository.repoURL.path
-          let attributes = try FileManager.default.attributesOfItem(
-            atPath: directory)
-          let permissions = try XCTUnwrap(attributes[.posixPermissions])
-          try FileManager.default.setAttributes(
-            [.posixPermissions: 0o555],
-            ofItemAtPath: directory)
-          defer {
-            try? FileManager.default.setAttributes(
-              [.posixPermissions: permissions],
-              ofItemAtPath: directory)
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("old\r\nlast".utf8))
+          XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o755)
+        }
+      }
+
+      context("with file metadata") {
+        it("preserves extended attributes while replacing only the selected lines",
+           using: repositories) {
+          fixture in
+          let attribute = try fixture.discardWithMetadata()
+          var restored = Data(count: attribute.value.count)
+          let count = restored.withUnsafeMutableBytes {
+            getxattr(fixture.url.path, attribute.name, $0.baseAddress, $0.count, 0, 0)
           }
 
-          XCTAssertThrowsError(
-            try fixture.repository.applyLineSelection(operation))
-          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("new\n".utf8))
+          XCTAssertEqual(count, attribute.value.count)
+          XCTAssertEqual(restored, attribute.value)
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("old\nsecond\n".utf8))
           XCTAssertEqual(fixture.indexBytes(), Data("old\n".utf8))
+        }
+
+        it("preserves exact file permissions", using: repositories) {
+          fixture in
+          _ = try fixture.discardWithMetadata()
+
+          let attributes = try FileManager.default.attributesOfItem(
+            atPath: fixture.url.path)
+
+          XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o751)
+        }
+      }
+
+      context("when replacement fails") {
+        it("leaves the original file and index unchanged",
+           using: repositories) {
+          fixture in
+          try fixture.seed("old\n", new: "new\n")
+
+          let operation = try fixture.request(fixture.snapshot(), .discard)
+
+          try fixture.withReadOnlyDirectory {
+            XCTAssertThrowsError(try fixture.repository.applyLineSelection(operation))
+            XCTAssertEqual(try Data(contentsOf: fixture.url), Data("new\n".utf8))
+            XCTAssertEqual(fixture.indexBytes(), Data("old\n".utf8))
+          }
         }
       }
     }
@@ -460,121 +604,135 @@ final class LineSelectionRepositoryTests: Rundown.TestCase
   {
     try spec("Selected-line persistence validation") {
       context("after sources change") {
-        it(
-          "rejects changed workspace, index, and HEAD snapshots",
-          using: repositories
-        ) { fixture in
+        it("rejects a changed workspace snapshot", using: repositories) {
+          fixture in
           try fixture.seed("old\n", new: "new\n")
+
           let stale = try fixture.request(fixture.snapshot(), .stage)
+
           try fixture.write("external\n")
           XCTAssertThrowsError(try fixture.repository.applyLineSelection(stale))
           XCTAssertEqual(fixture.indexBytes(), Data("old\n".utf8))
-          XCTAssertEqual(
-            try Data(contentsOf: fixture.url), Data("external\n".utf8))
-          let staleIndex = try fixture.request(fixture.snapshot(), .discard)
-          try fixture.repository.stage(file: fixture.path)
-          XCTAssertThrowsError(
-            try fixture.repository.applyLineSelection(staleIndex))
-          XCTAssertEqual(
-            try Data(contentsOf: fixture.url), Data("external\n".utf8))
-          try fixture.write("more\n")
-          let staleHead = try fixture.request(fixture.snapshot(), .stage)
-          try fixture.repository.index?.refresh()
-          try fixture.repository.commit(message: "head changed", amend: false)
-          XCTAssertThrowsError(
-            try fixture.repository.applyLineSelection(staleHead))
-          XCTAssertEqual(fixture.indexBytes(), Data("external\n".utf8))
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("external\n".utf8))
         }
 
-        it(
-          "rejects pending deletion after content or mode changes",
-          using: repositories
-        ) { fixture in
+        it("rejects a changed index snapshot", using: repositories) {
+          fixture in
+          try fixture.seed("old\n", new: "external\n")
+
+          let stale = try fixture.request(fixture.snapshot(), .discard)
+
+          try fixture.repository.stage(file: fixture.path)
+          XCTAssertThrowsError(try fixture.repository.applyLineSelection(stale))
+          XCTAssertEqual(fixture.indexBytes(), Data("external\n".utf8))
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("external\n".utf8))
+        }
+
+        it("rejects a changed HEAD snapshot", using: repositories) {
+          fixture in
+          try fixture.seed("old\n", new: "external\n")
+          try fixture.repository.stage(file: fixture.path)
+          try fixture.write("more\n")
+
+          let stale = try fixture.request(fixture.snapshot(), .stage)
+
+          try fixture.repository.index?.refresh()
+          try fixture.repository.commit(message: "head changed", amend: false)
+          XCTAssertThrowsError(try fixture.repository.applyLineSelection(stale))
+          XCTAssertEqual(fixture.indexBytes(), Data("external\n".utf8))
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("more\n".utf8))
+        }
+      }
+
+      context("with a pending untracked-file deletion") {
+        it("rejects changed content", using: repositories) {
+          fixture in
           try fixture.write("one\ntwo\n")
+
           let deletion = try fixture.request(fixture.snapshot(), .discard)
+
           XCTAssertNil(try deletion.result().version)
           try fixture.write("one\ntwo\nexternal\n")
           XCTAssertThrowsError(try fixture.repository.applyLineSelection(deletion))
-          XCTAssertEqual(
-            try Data(contentsOf: fixture.url), Data("one\ntwo\nexternal\n".utf8))
-          let changedMode = try fixture.request(fixture.snapshot(), .discard)
-          try FileManager.default.setAttributes(
-            [.posixPermissions: 0o755],
-            ofItemAtPath: fixture.url.path)
-          XCTAssertThrowsError(
-            try fixture.repository.applyLineSelection(changedMode))
-          XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.url.path))
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("one\ntwo\nexternal\n".utf8))
+          XCTAssertNil(fixture.indexBytes())
+        }
+
+        it("rejects a changed mode", using: repositories) {
+          fixture in
+          try fixture.write("one\ntwo\n")
+
+          let deletion = try fixture.request(fixture.snapshot(), .discard)
+
+          XCTAssertNil(try deletion.result().version)
+          try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                               ofItemAtPath: fixture.url.path)
+          XCTAssertThrowsError(try fixture.repository.applyLineSelection(deletion))
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("one\ntwo\n".utf8))
           XCTAssertNil(fixture.indexBytes())
         }
       }
 
       context("with unsupported changes") {
-        it(
-          "excludes filters, unsupported encodings, and symlinks",
-          using: repositories
-        ) { fixture in
+        it("excludes content filters", using: repositories) {
+          fixture in
+          let attributes = fixture.repository.repoURL.appendingPathComponent(".gitattributes")
+
           try fixture.seed("old\n", new: "new\n")
-          let attributes = fixture.repository.repoURL.appendingPathComponent(
-            ".gitattributes")
           try Data("selected.txt filter=example\n".utf8).write(to: attributes)
-          XCTAssertNil(
-            try fixture.repository.lineSnapshot(
-              path: fixture.path, context: .workspace))
-          try FileManager.default.removeItem(at: attributes)
-          try Data([0xff, 0xfe, 0x61, 0x00]).write(to: fixture.url)
-          XCTAssertNil(
-            try fixture.repository.lineSnapshot(
-              path: fixture.path, context: .workspace))
-          try FileManager.default.removeItem(at: fixture.url)
-          try FileManager.default.createSymbolicLink(
-            atPath: fixture.url.path, withDestinationPath: "file1.txt")
-          XCTAssertNil(
-            try? fixture.repository.lineSnapshot(
-              path: fixture.path, context: .workspace))
+          XCTAssertNil(try fixture.repository.lineSnapshot(path: fixture.path,
+                                                          context: .workspace))
         }
 
-        it(
-          "excludes renames in workspace, index, and amend contexts",
-          using: repositories
-        ) { fixture in
-          try fixture.seed("body\n", new: "body\n")
-          let moved = fixture.repository.repoURL.appendingPathComponent(
-            "moved.txt")
-          try FileManager.default.moveItem(at: fixture.url, to: moved)
-          XCTAssertNil(
-            try fixture.repository.lineSnapshot(
-              path: "moved.txt", context: .workspace))
-          XCTAssertNil(
-            try fixture.repository.lineSnapshot(
-              path: fixture.path, context: .workspace))
-          try fixture.repository.stage(file: fixture.path)
-          try fixture.repository.stage(file: "moved.txt")
-          XCTAssertNil(
-            try fixture.repository.lineSnapshot(path: "moved.txt", context: .index)
-          )
-          try fixture.repository.index?.refresh()
-          try fixture.repository.commit(message: "renamed", amend: false)
-          XCTAssertNil(
-            try fixture.repository.lineSnapshot(path: "moved.txt", context: .amend)
-          )
+        it("excludes unsupported encodings", using: repositories) {
+          fixture in
+          try fixture.seed("old\n", new: "new\n")
+          try Data([0xff, 0xfe, 0x61, 0x00]).write(to: fixture.url)
+          XCTAssertNil(try fixture.repository.lineSnapshot(path: fixture.path,
+                                                          context: .workspace))
+        }
+
+        it("excludes symlinks", using: repositories) {
+          fixture in
+          try fixture.seed("old\n", new: "new\n")
+          try FileManager.default.removeItem(at: fixture.url)
+          try FileManager.default.createSymbolicLink(atPath: fixture.url.path,
+                                                    withDestinationPath: "file1.txt")
+          XCTAssertNil(try fixture.repository.lineSnapshot(path: fixture.path,
+                                                          context: .workspace))
+        }
+
+        for diffContext in [LineDiffContext.workspace, .index, .amend] {
+          context("with a rename in the \(diffContext.rawValue) diff") {
+            it("excludes the renamed file", using: repositories) {
+              fixture in
+              let moved = try fixture.renameFile(context: diffContext)
+
+              XCTAssertNil(try fixture.repository.lineSnapshot(path: moved,
+                                                              context: diffContext))
+              if diffContext == .workspace {
+                XCTAssertNil(try fixture.repository.lineSnapshot(path: fixture.path,
+                                                                context: diffContext))
+              }
+            }
+          }
         }
       }
 
       context("with a locked index") {
-        it(
-          "leaves index bytes and workspace content unchanged", using: repositories
-        ) { fixture in
+        it("leaves index bytes and workspace content unchanged",
+           using: repositories) {
+          fixture in
           try fixture.seed("old\n", new: "new\n")
+
           let operation = try fixture.request(fixture.snapshot(), .stage)
-          let indexURL = fixture.repository.repoURL.appendingPathComponent(
-            ".git/index")
+          let indexURL = fixture.repository.repoURL.appendingPathComponent(".git/index")
           let originalIndex = try Data(contentsOf: indexURL)
-          let lock = fixture.repository.repoURL.appendingPathComponent(
-            ".git/index.lock")
+          let lock = fixture.repository.repoURL.appendingPathComponent(".git/index.lock")
+
           try Data().write(to: lock)
           defer { try? FileManager.default.removeItem(at: lock) }
-          XCTAssertThrowsError(
-            try fixture.repository.applyLineSelection(operation))
+          XCTAssertThrowsError(try fixture.repository.applyLineSelection(operation))
           XCTAssertEqual(try Data(contentsOf: indexURL), originalIndex)
           XCTAssertEqual(fixture.indexBytes(), Data("old\n".utf8))
           XCTAssertEqual(try Data(contentsOf: fixture.url), Data("new\n".utf8))
@@ -587,45 +745,116 @@ final class LineSelectionRepositoryTests: Rundown.TestCase
   {
     try spec("Baselines and preserved selections") {
       context("in amend mode") {
-        it("unstages against the parent of HEAD", using: repositories) { fixture in
+        it("unstages against the parent of HEAD", using: repositories) {
+          fixture in
           try fixture.seed("parent\n", new: "head\n")
           try fixture.repository.stage(file: fixture.path)
           try fixture.repository.index?.refresh()
           try fixture.repository.commit(message: "head", amend: false)
+
           let diff = try fixture.snapshot(.amend)
+
           XCTAssertEqual(diff.old?.data, Data("parent\n".utf8))
-          try fixture.repository.applyLineSelection(
-            fixture.request(diff, .unstage))
+          try fixture.repository.applyLineSelection(fixture.request(diff, .unstage))
           XCTAssertEqual(fixture.indexBytes(), Data("parent\n".utf8))
           XCTAssertEqual(try Data(contentsOf: fixture.url), Data("head\n".utf8))
         }
       }
 
       context("after staging an earlier insertion") {
-        it(
-          "remaps a later selection and stages it without reselecting",
-          using: repositories
-        ) { fixture in
-          let old = (1...30).map { "line \($0)\n" }.joined()
-          let new = old.replacingOccurrences(
-            of: "line 2\n", with: "line 2\nextra\n"
-          )
-          .replacingOccurrences(of: "line 28\n", with: "changed\n")
-          try fixture.seed(old, new: new)
-          let before = try fixture.snapshot()
-          XCTAssertEqual(before.hunks.count, 2)
-          let first = try fixture.request(before, .stage)
-          let later = try fixture.request(before, .stage, hunk: 1)
-          let result = try first.result()
-          try fixture.repository.applyLineSelection(first)
-          let after = try fixture.snapshot()
-          let mapping = after.remappedSelection(
-            after: first, result: result, rows: Array(later.rows))
-          XCTAssertEqual(mapping.count, later.rows.count)
-          let next = try after.request(
-            action: .stage, hunk: 0, rows: Array(mapping.values))
+        it("preserves the later selection after hunk renumbering",
+           using: repositories) {
+          fixture in
+          let refresh = try fixture.selectionRefresh(.stage)
+
+          XCTAssertEqual(refresh.before.hunks.count, 2)
+          XCTAssertEqual(refresh.after.hunks.count, 1)
+          XCTAssertEqual(Set(refresh.mapping.keys), refresh.later.rows)
+        }
+
+        it("stages the remapped selection without selecting again",
+           using: repositories) {
+          fixture in
+          let refresh = try fixture.selectionRefresh(.stage)
+          let next = try refresh.after.request(action: .stage, hunk: 0,
+                                               rows: Array(refresh.mapping.values))
+
           try fixture.repository.applyLineSelection(next)
-          XCTAssertEqual(fixture.indexBytes(), Data(new.utf8))
+          XCTAssertEqual(fixture.indexBytes(), Data(refresh.new.utf8))
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data(refresh.new.utf8))
+        }
+      }
+    }
+  }
+
+  func testReverseSelectionRefresh() throws
+  {
+    try spec("Selections after reversing an edit") {
+      for action in [LineDiffAction.unstage, .discard] {
+        let operation = action == .unstage ? "unstaging" : "discarding"
+
+        context("after \(operation) an earlier insertion") {
+          it("preserves only the other hunk's selection after renumbering",
+             using: repositories) {
+            fixture in
+            let refresh = try fixture.selectionRefresh(action)
+
+            XCTAssertEqual(refresh.before.hunks.count, 2)
+            XCTAssertEqual(refresh.after.hunks.count, 1)
+            XCTAssertEqual(Set(refresh.mapping.keys), refresh.later.rows)
+          }
+
+          it("maps repeated text to the same changed lines",
+             using: repositories) {
+            fixture in
+            let refresh = try fixture.selectionRefresh(action)
+            let mapping = refresh.mapping
+
+            for id in refresh.later.rows {
+              let original = try XCTUnwrap(refresh.before.row(id))
+              let mappedID = try XCTUnwrap(mapping[id])
+              let mapped = try XCTUnwrap(refresh.after.row(mappedID))
+
+              XCTAssertEqual(mapped.data, original.data)
+              XCTAssertEqual(mapped.key.type, original.key.type)
+              XCTAssertEqual(mapped.key.oldLine, original.key.oldLine)
+              XCTAssertEqual(mapped.key.newLine,
+                             original.key.newLine > 0 ? original.key.newLine - 1 : -1)
+            }
+          }
+
+          it("applies the remapped selection without selecting again",
+             using: repositories) {
+            fixture in
+            let refresh = try fixture.selectionRefresh(action)
+            let next = try refresh.after.request(action: action, hunk: 0,
+                                                 rows: Array(refresh.mapping.values))
+
+            try fixture.repository.applyLineSelection(next)
+            XCTAssertEqual(fixture.indexBytes(), Data(refresh.old.utf8))
+            XCTAssertEqual(try Data(contentsOf: fixture.url),
+                           Data((action == .unstage ? refresh.new : refresh.old).utf8))
+          }
+
+          it("drops the selection when an external edit shifts identical text",
+             using: repositories) {
+            fixture in
+            let refresh = try fixture.selectionRefresh(action)
+            let expected = try XCTUnwrap(refresh.result.version)
+
+            try fixture.write("repeat\n" + String(decoding: expected.data, as: UTF8.self))
+            if action == .unstage {
+              try fixture.repository.stage(file: fixture.path)
+              try fixture.repository.index?.refresh()
+            }
+
+            let changed = try fixture.snapshot(refresh.before.context)
+            let mapping = changed.remappedSelection(after: refresh.first,
+                                                    result: refresh.result,
+                                                    rows: Array(refresh.later.rows))
+
+            XCTAssertTrue(mapping.isEmpty)
+          }
         }
       }
     }
