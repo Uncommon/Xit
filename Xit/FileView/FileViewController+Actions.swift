@@ -303,6 +303,32 @@ extension FileViewController
 // MARK: HunkStaging
 extension FileViewController: HunkStaging
 {
+  func apply(selection: SelectedLineRequest,
+             completion: @escaping @MainActor (Error?) -> Void)
+  {
+    guard let repository = repo, let queue = repoUIController?.queue
+    else {
+      completion(RepoError.unexpected)
+      return
+    }
+    queue.executeOffMainThread { [weak self] in
+      let error: Error?
+      do {
+        try repository.applyLineSelection(selection)
+        error = nil
+      }
+      catch let failure { error = failure }
+      Task { @MainActor [weak self] in
+        if let repoError = error as? RepoError {
+          self?.displayRepositoryAlert(error: repoError)
+        }
+        else if let error { self?.displayAlert(error: error as NSError) }
+        completion(error)
+        if error == nil { self?.refreshStaging(nil) }
+      }
+    }
+  }
+
   func patchIndexFile(hunk: any DiffHunk, stage: Bool)
   {
     guard let selectedChange = self.selectedChange

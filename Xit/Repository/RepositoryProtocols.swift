@@ -283,7 +283,7 @@ extension URL: @retroactive Fakable
 }
 
 @Faked
-public protocol FileStaging: AnyObject
+public protocol FileStaging: AnyObject, LineStaging
 {
   var index: (any StagingIndex)? { get }
   

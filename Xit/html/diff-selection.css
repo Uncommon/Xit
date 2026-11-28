@@ -1,0 +1,75 @@
+.hunkhead {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  box-sizing: border-box;
+  padding: 0 6px;
+  min-height: 30px;
+  height: auto !important;
+  white-space: nowrap;
+  -webkit-user-select: none;
+}
+button.hunkbutton, button.line-clear {
+  font: menu;
+  color: var(--textColor);
+  border: 1px solid var(--buttonBorder);
+  border-radius: 4px;
+  background: linear-gradient(var(--buttonGrad1), var(--buttonGrad2));
+  padding: 2px 6px;
+  margin: 2px;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button:disabled { opacity: 0.45; }
+button[hidden] { display: none; }
+.line-count, .hidden-whitespace {
+  font-family: -apple-system;
+  font-size: 11px;
+}
+.line-count { margin-right: auto; }
+.hidden-whitespace { margin-right: auto; }
+.line-count, .hidden-whitespace {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-row][data-changed=true] > .old,
+[data-row][data-changed=true] > .new { cursor: default; }
+[data-row][data-changed=true]:has(> .old:hover, > .new:hover) > .old {
+  box-shadow: inset 1px 0 var(--textColor),
+              inset 0 1px var(--textColor), inset 0 -1px var(--textColor);
+}
+[data-row][data-changed=true]:has(> .old:hover, > .new:hover) > .new {
+  box-shadow: inset -1px 0 var(--textColor),
+              inset 0 1px var(--textColor), inset 0 -1px var(--textColor);
+}
+[data-row].line-selected > .old,
+[data-row].line-selected > .new {
+  background: Highlight;
+  color: HighlightText;
+  font-weight: bold;
+}
+[data-row].line-selected > span {
+  border-top: 1px solid color-mix(in srgb, Highlight 65%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, Highlight 65%, transparent);
+}
+/* Reserve border space so selecting a row does not move surrounding text. */
+[data-row] > span { border-top: 1px solid transparent; border-bottom: 1px solid transparent; }
+[data-row].line-selected > .text { box-shadow: inset -1px 0 Highlight; }
+.gutter-control:focus-visible { outline: 2px solid var(--textColor); outline-offset: -2px; }
+.line-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  -webkit-user-select: none;
+}
+.diff-annotation { -webkit-user-select: none; font-style: italic; }
+@media (prefers-contrast: more) {
+  [data-row].line-selected > span { border-color: var(--textColor); }
+}

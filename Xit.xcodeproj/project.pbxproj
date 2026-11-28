@@ -730,6 +730,7 @@
 			);
 			name = XitUITests;
 			packageProductDependencies = (
+				89230C4F2EE7845E00097E28 /* Rundown */,
 			);
 			productName = XitUITests;
 			productReference = C91727B323689F500023DC57 /* XitUITests.xctest */;
@@ -1056,6 +1057,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "";
 				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = 42LA8HLJRG;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				EXCLUDED_ARCHS = x86_64;
 				GCC_C_LANGUAGE_STANDARD = gnu99;
@@ -1205,6 +1207,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "";
 				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = 42LA8HLJRG;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu99;
@@ -1264,6 +1267,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "";
 				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = 42LA8HLJRG;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu99;
 				GCC_GENERATE_TEST_COVERAGE_FILES = NO;
@@ -1361,7 +1365,6 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
-				EXCLUDED_ARCHS = x86_64;
 				ENABLE_INCOMING_NETWORK_CONNECTIONS = NO;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
@@ -1373,6 +1376,7 @@
 				ENABLE_RESOURCE_ACCESS_PRINTING = NO;
 				ENABLE_RESOURCE_ACCESS_USB = NO;
 				ENABLE_USER_SELECTED_FILES = readwrite;
+				EXCLUDED_ARCHS = x86_64;
 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
 				GCC_PREFIX_HEADER = "Xit/Xit-Prefix.pch";
 				INFOPLIST_FILE = "Xit/Xit-Info.plist";
@@ -1761,15 +1765,15 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		89230C532EE7845E00097E28 /* RundownSwiftTesting */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 89230C4E2EE7845E00097E28 /* XCRemoteSwiftPackageReference "Rundown" */;
-			productName = RundownSwiftTesting;
-		};
 		89230C4F2EE7845E00097E28 /* Rundown */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 89230C4E2EE7845E00097E28 /* XCRemoteSwiftPackageReference "Rundown" */;
 			productName = Rundown;
+		};
+		89230C532EE7845E00097E28 /* RundownSwiftTesting */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 89230C4E2EE7845E00097E28 /* XCRemoteSwiftPackageReference "Rundown" */;
+			productName = RundownSwiftTesting;
 		};
 		89F24B832C498878007D632E /* FakedMacro */ = {
 			isa = XCSwiftPackageProductDependency;

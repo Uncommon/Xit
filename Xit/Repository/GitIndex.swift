@@ -159,6 +159,17 @@ class GitIndex: StagingIndex
   
   func add(data: ContiguousBytes, count: Int, path: String) throws
   {
+    try add(data: data, count: count, path: path,
+            mode: entry(at: path)?.gitEntry.mode ?? GIT_FILEMODE_BLOB.rawValue)
+  }
+
+  func add(data: Data, path: String, mode: UInt32) throws
+  {
+    try add(data: data, count: data.count, path: path, mode: mode)
+  }
+
+  private func add(data: ContiguousBytes, count: Int, path: String, mode: UInt32) throws
+  {
     let result = data.withUnsafeBytes {
       (bytes: UnsafeRawBufferPointer) -> Int32 in
       var entry = git_index_entry()
@@ -166,7 +177,7 @@ class GitIndex: StagingIndex
       return path.withCString {
         (path) in
         entry.path = path
-        entry.mode = GIT_FILEMODE_BLOB.rawValue
+        entry.mode = mode
         return git_index_add_frombuffer(index, &entry,
                                         bytes.baseAddress, count)
       }
