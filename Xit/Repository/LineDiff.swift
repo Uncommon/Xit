@@ -30,10 +30,12 @@ struct LineDiffRowID: Hashable, Sendable
   init?(_ rawValue: String)
   {
     let parts = rawValue.split(separator: ":")
+
     guard parts.count == 2, let hunk = Int(parts[0]),
       let line = Int(parts[1]), hunk >= 0, line >= 0,
       rawValue == "\(hunk):\(line)"
     else { return nil }
+
     self.hunk = hunk
     self.line = line
   }
@@ -56,6 +58,7 @@ struct LineDiffRow: Sendable
   var text: String
   {
     var bytes = data
+
     if bytes.last == 10 {
       bytes.removeLast()
       if bytes.last == 13 { bytes.removeLast() }
@@ -110,6 +113,7 @@ public struct LineDiffSnapshot: Sendable
   {
     let oldBytes = old?.data ?? Data()
     let newBytes = new?.data ?? Data()
+
     guard !oldBytes.contains(0), !newBytes.contains(0),
       String(data: oldBytes, encoding: .utf8) != nil,
       String(data: newBytes, encoding: .utf8) != nil
@@ -138,6 +142,7 @@ public struct LineDiffSnapshot: Sendable
       let changes = canonical.flatMap(\.rows).filter(\.isChange)
       let oldLines = ByteLines.split(oldBytes)
       let newLines = ByteLines.split(newBytes)
+
       for index in displayed.indices {
         let hunk = displayed[index]
         let displayedKeys = hunk.changeKeys
@@ -178,12 +183,15 @@ public struct LineDiffSnapshot: Sendable
     maker.whitespace = whitespace
     maker.contextLines = context
     guard let patch = maker.makePatch() else { throw RepoError.patchMismatch }
+
     let oldLines = ByteLines.split(old)
     let newLines = ByteLines.split(new)
+
     return try (0..<patch.hunkCount).map { index in
       guard let hunk = patch.hunk(at: index) else { throw RepoError.patchMismatch }
       var rows: [LineDiffRow] = []
       var newCursor = max(1, Int(hunk.newStart) + (hunk.newLines < 1 ? 1 : 0))
+
       hunk.enumerateLines { line in
         let oldLine = Int(line.oldLine)
         let newLine = Int(line.newLine)
@@ -224,6 +232,7 @@ public struct LineDiffSnapshot: Sendable
     guard let rowID = LineDiffRowID(id) else { return nil }
     let hunk = rowID.hunk
     let line = rowID.line
+
     guard
       hunks.indices.contains(hunk), !hunks[hunk].placeholder,
       hunks[hunk].rows.indices.contains(line)
@@ -258,6 +267,7 @@ public struct LineDiffSnapshot: Sendable
     let previous = request.snapshot
     let expectedOld = request.action == .stage ? result.version : previous.old
     let expectedNew = request.action == .stage ? previous.new : result.version
+
     guard repositoryPath == previous.repositoryPath, path == previous.path,
       context == previous.context, head == previous.head,
       whitespace == previous.whitespace, contextLines == previous.contextLines,
@@ -270,13 +280,16 @@ public struct LineDiffSnapshot: Sendable
         available[row.key, default: []].append("\(hunkIndex):\(index)")
       }
     }
+
     var mapped: [String: String] = [:]
+
     for id in rows {
       guard LineDiffRowID(id)?.hunk != request.hunk,
         let row = previous.row(id), row.isChange
       else { continue }
       var oldLine = row.key.oldLine
       var newLine = row.key.newLine
+
       if request.action == .stage && oldLine > 0 {
         guard let shifted = result.inputLineMapping[oldLine] else { continue }
         oldLine = shifted
@@ -397,6 +410,7 @@ enum ByteLines
   {
     var result: [Data] = []
     var start = data.startIndex
+
     for index in data.indices where data[index] == 10 {
       result.append(Data(data[start...index]))
       start = index + 1
@@ -411,6 +425,7 @@ enum ByteLines
   ) -> Data
   {
     var bytes = Data()
+
     for index in output.indices {
       if index > 0 && output[index - 1].last != 10 {
         let position = positions[index - 1]

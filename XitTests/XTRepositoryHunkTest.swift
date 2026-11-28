@@ -190,7 +190,7 @@ private final class LineSelectionRepositoryFixture
   var url: URL
   { repository.repoURL.appendingPathComponent(path) }
 
-  init() throws
+  init(initialCommit: Bool = true) throws
   {
     XTRepository.initialize()
 
@@ -202,10 +202,12 @@ private final class LineSelectionRepositoryFixture
       withIntermediateDirectories: true)
     do {
       repository = try XTRepository(emptyURL: root)
-      try Data("some text".utf8).write(
-        to: root.appendingPathComponent("file1.txt"))
-      try repository.stage(file: "file1.txt")
-      try repository.commit(message: "commit", amend: false)
+      if initialCommit {
+        try Data("some text".utf8).write(
+          to: root.appendingPathComponent("file1.txt"))
+        try repository.stage(file: "file1.txt")
+        try repository.commit(message: "commit", amend: false)
+      }
     }
     catch {
       try? FileManager.default.removeItem(at: root)
@@ -736,6 +738,55 @@ final class LineSelectionRepositoryTests: Rundown.TestCase
           XCTAssertEqual(try Data(contentsOf: indexURL), originalIndex)
           XCTAssertEqual(fixture.indexBytes(), Data("old\n".utf8))
           XCTAssertEqual(try Data(contentsOf: fixture.url), Data("new\n".utf8))
+        }
+      }
+    }
+  }
+
+  func testEmptyBaselines() throws
+  {
+    let emptyRepositories = MainActorFixture {
+      try LineSelectionRepositoryFixture(initialCommit: false)
+    } cleanup: { fixture in
+      try fixture.close()
+    }
+
+    try spec("Line selections without a parent commit") {
+      context("before the first commit") {
+        it("stages selected additions against an absent baseline", using: emptyRepositories) {
+          fixture in
+          try fixture.write("one\ntwo\n")
+          try fixture.repository.applyLineSelection(
+            fixture.request(fixture.snapshot(), .stage, indices: [0]))
+          XCTAssertEqual(fixture.indexBytes(), Data("one\n".utf8))
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("one\ntwo\n".utf8))
+        }
+
+        it("unstages additions back to an absent entry", using: emptyRepositories) {
+          fixture in
+          try fixture.write("one\ntwo\n")
+          try fixture.repository.stage(file: fixture.path)
+
+          let snapshot = try fixture.snapshot(.index)
+
+          XCTAssertNil(snapshot.old)
+          try fixture.repository.applyLineSelection(fixture.request(snapshot, .unstage))
+          XCTAssertNil(fixture.indexBytes())
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("one\ntwo\n".utf8))
+        }
+      }
+
+      context("when amending the root commit") {
+        it("unstages against an absent parent baseline", using: emptyRepositories) {
+          fixture in
+          try fixture.seed("root\n", new: "root\n")
+
+          let snapshot = try fixture.snapshot(.amend)
+
+          XCTAssertNil(snapshot.old)
+          try fixture.repository.applyLineSelection(fixture.request(snapshot, .unstage))
+          XCTAssertNil(fixture.indexBytes())
+          XCTAssertEqual(try Data(contentsOf: fixture.url), Data("root\n".utf8))
         }
       }
     }

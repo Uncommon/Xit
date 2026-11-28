@@ -26,9 +26,11 @@ extension FileDiffController
       let staging = selection.repoSelection as? StagingSelection,
       stagingType != .none
     else { return false }
+
     let context: LineDiffContext =
       stagingType == .workspace ? .workspace : (staging.amending ? .amend : .index)
     let snapshot: LineDiffSnapshot
+
     do {
       guard
         let captured = try selection.fileList.repository.lineSnapshot(
@@ -56,17 +58,21 @@ extension FileDiffController
     var anchor: String?
     var focus: String?
     var scrollY: Double = 0
+
     if let pending = pendingLineSelection {
       let mapping = snapshot.remappedSelection(
         after: pending.request,
         result: pending.result,
         rows: pending.selected)
+
       restored = Array(mapping.values)
       anchor = pending.anchor.flatMap { mapping[$0] }
       focus = pending.focus.flatMap { mapping[$0] }
       scrollY = pending.scrollY
     }
+
     let restoreFocus = pendingLineSelection != nil
+
     resetLineSelection()
     lineSnapshot = snapshot
     patch = nil
@@ -93,11 +99,9 @@ extension FileDiffController
     isLoaded = true
   }
 
-  func lineDiffHTML(
-    _ snapshot: LineDiffSnapshot, selection: [String] = [],
-    anchor: String? = nil, focus: String? = nil,
-    scrollY: Double = 0, restoreFocus: Bool = false
-  ) -> String
+  func lineDiffHTML(_ snapshot: LineDiffSnapshot, selection: [String] = [],
+                    anchor: String? = nil, focus: String? = nil,
+                    scrollY: Double = 0, restoreFocus: Bool = false) -> String
   {
     var html = """
       <div id='line-selection-status' class='line-status'
@@ -112,6 +116,7 @@ extension FileDiffController
       }
       html += "</div>"
     }
+
     let config: [String: Any] = [
       "generation": snapshot.generation.uuidString,
       "selection": selection, "anchor": anchor as Any? ?? NSNull(),
@@ -122,19 +127,19 @@ extension FileDiffController
         "countOne": UIString.selectedLineCountOneFormat.rawValue,
       ],
     ]
+
     if let data = try? JSONSerialization.data(withJSONObject: config),
       let json = String(data: data, encoding: .utf8)
     {
       let escaped = json.replacingOccurrences(of: "<", with: "\\u003c")
+
       html += "<script>window.diffSelectionConfig=\(escaped);</script>"
     }
     return Self.htmlTemplate("diff").replacingOccurrences(of: "%@", with: html)
   }
 
-  private func lineHeaderHTML(
-    _ hunk: LineDiffHunk, index: Int,
-    context: LineDiffContext
-  ) -> String
+  private func lineHeaderHTML(_ hunk: LineDiffHunk, index: Int,
+                              context: LineDiffContext) -> String
   {
     let blocked = hunk.hiddenWhitespace || hunk.placeholder
     let label = UIString.diffHunkLabel(index + 1).rawValue.xmlEscaped
@@ -143,9 +148,11 @@ extension FileDiffController
            role='group' aria-label='\(label)'
            data-blocked='\(blocked)'>
       """
+
     if hunk.hiddenWhitespace {
       let tip = UIString.showWhitespaceForLineActions.rawValue.xmlEscaped
       let title = UIString.hiddenWhitespaceChanges.rawValue.xmlEscaped
+
       html += "<span class='hidden-whitespace' title='\(tip)'>\(title)</span>"
     }
     html += "<span class='line-count'></span>"
@@ -154,6 +161,7 @@ extension FileDiffController
         aria-label='\(UIString.deselectLinesInHunk.rawValue.xmlEscaped)'>\
       \(UIString.deselect.rawValue.xmlEscaped)</button>
       """
+
     let actions: [(LineDiffAction, UIString, UIString)] =
       context == .workspace
       ? [
@@ -161,8 +169,10 @@ extension FileDiffController
         (.discard, .discard, .discardLines),
       ]
       : [(.unstage, .unstage, .unstageLines)]
+
     for (action, whole, selected) in actions {
       let label = UIString.entireHunkAction(whole).rawValue.xmlEscaped
+
       html += """
         <button type='button' class='hunkbutton'
           data-line-action='\(action.rawValue)'
@@ -196,6 +206,7 @@ extension FileDiffController
       role='checkbox' aria-label='\(label)'
       aria-checked='false' tabindex='-1'
       """ : ""
+
     return """
       <div \(rowAttributes)>\
       <span class='\(oldClass)' line='\(old)' \(addition ? "" : control)></span>\
@@ -214,7 +225,14 @@ extension FileDiffController
         rows: message.rows),
       !request.rows.isEmpty, let result = try? request.result()
     else { return }
+
+    guard let stagingDelegate else {
+      webView?.evaluateJavaScript("window.diffLineSelection?.complete()")
+      return
+    }
+
     lineBusy = true
+
     let pending = PendingLineSelection(
       request: request, result: result,
       selected: message.selection, anchor: message.anchor,
@@ -224,7 +242,7 @@ extension FileDiffController
       else { return }
       self.lineApplying = true
       self.pendingLineSelection = pending
-      self.stagingDelegate?.apply(selection: request) { [weak self] error in
+      stagingDelegate.apply(selection: request) { [weak self] error in
         guard let self, self.lineSnapshot?.generation == snapshot.generation
         else { return }
         self.lineBusy = false
@@ -245,20 +263,21 @@ extension FileDiffController
     confirmLineDiscard(request, result: result, perform: perform)
   }
 
-  private func confirmLineDiscard(
-    _ request: SelectedLineRequest,
-    result: SelectedLineResult,
-    perform: @escaping () -> Void
-  )
+  private func confirmLineDiscard(_ request: SelectedLineRequest,
+                                  result: SelectedLineResult,
+                                  perform: @escaping () -> Void)
   {
     let snapshot = request.snapshot
+
     guard let window = view.window else {
       lineBusy = false
       webView.evaluateJavaScript("window.diffLineSelection?.complete()")
       return
     }
+
     let deletesFile = result.version == nil && snapshot.old == nil
     let alert = NSAlert()
+
     alert.messageString =
       deletesFile
       ? .confirmDeleteUntracked(snapshot.path)
@@ -301,6 +320,7 @@ struct LineSelectionMessage: Sendable
       let selection = params["selection"] as? [String],
       let scrollY = params["scrollY"] as? Double, scrollY.isFinite
     else { return nil }
+
     self.generation = generation
     self.action = action
     self.hunk = hunk

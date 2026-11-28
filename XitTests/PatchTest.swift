@@ -156,11 +156,13 @@ final class LineDiffTests: Rundown.TestCase
           (.stage, nil, "before\nnew\nafter\n"),
           (.discard, nil, "before\nold\nafter\n"),
         ]
+
         for (action, type, expected) in cases {
           let side =
             type.map { $0 == .addition ? "additions" : "deletions" }
             ?? "both sides"
           let verb = action == .stage ? "stages" : "discards"
+
           it("\(verb) \(side) independently") {
             let diff = try self.snapshot(
               "before\nold\nafter\n",
@@ -169,6 +171,7 @@ final class LineDiffTests: Rundown.TestCase
               row.isChange && (type == nil || row.key.type == type)
             }
             let request = try diff.request(action: action, hunk: 0, rows: rows)
+
             XCTAssertEqual(
               try request.result().version?.data,
               Data(expected.utf8))
@@ -181,12 +184,15 @@ final class LineDiffTests: Rundown.TestCase
           it("applies subset \(mask) independently in both directions") {
             let diff = try self.snapshot("a\nb\nc\nd\n", "a\nB\nc\nD\n")
             let rows = self.ids(diff)
+
             XCTAssertEqual(rows.count, 4)
+
             let selected = rows.enumerated().compactMap {
               mask & (1 << $0.offset) != 0 ? $0.element : nil
             }
             var forward = ["a\n"]
             var reverse = ["a\n"]
+
             for (old, new, offset) in [("b\n", "B\n", 0), ("d\n", "D\n", 2)] {
               if offset == 2 {
                 forward.append("c\n")
@@ -215,64 +221,60 @@ final class LineDiffTests: Rundown.TestCase
   {
     try spec("Logical line boundaries") {
       context("with existing terminators") {
-        it("preserves LF, CRLF, mixed endings, Unicode, and EOF bytes") {
-          for (old, new) in [
-            ("", "new"), ("old", ""), ("old", "new\n"),
-            ("head\r\nold", "head\r\nnew\r\n"),
-            ("a\r\nb\nc", "a\r\nB\nc"),
-            ("🍎\n\nlast", "🍎\n\nlast\n"),
-            ("old\r\n", "new"),
-          ] {
-            let diff = try self.snapshot(old, new)
+        for (index, pair) in [
+          ("", "new"), ("old", ""), ("old", "new\n"),
+          ("head\r\nold", "head\r\nnew\r\n"),
+          ("a\r\nb\nc", "a\r\nB\nc"),
+          ("🍎\n\nlast", "🍎\n\nlast\n"), ("old\r\n", "new"),
+        ].enumerated() {
+          it("preserves exact bytes in both directions for boundary case \(index)") {
+            let diff = try self.snapshot(pair.0, pair.1)
             let all = self.ids(diff)
-            XCTAssertEqual(
-              try diff.request(action: .stage, hunk: 0, rows: all).result()
-                .version?.data,
-              Data(new.utf8))
-            XCTAssertEqual(
-              try diff.request(action: .discard, hunk: 0, rows: all).result()
-                .version?.data,
-              Data(old.utf8))
-            XCTAssertEqual(
-              try diff.request(action: .stage, hunk: 0, rows: []).result().version?
-                .data,
-              Data(old.utf8))
+
+            XCTAssertEqual(try diff.request(action: .stage, hunk: 0, rows: all).result().version?.data,
+                           Data(pair.1.utf8))
+            XCTAssertEqual(try diff.request(action: .discard, hunk: 0, rows: all).result().version?.data,
+                           Data(pair.0.utf8))
+            XCTAssertEqual(try diff.request(action: .stage, hunk: 0, rows: []).result().version?.data,
+                           Data(pair.0.utf8))
           }
-          let diff = try self.snapshot("old", "new\n")
-          XCTAssertEqual(
-            try diff.request(
-              action: .stage, hunk: 0,
-              rows: self.ids(diff) { $0.key.type == .addition }
-            ).result().version?.data,
-            Data("old\nnew\n".utf8))
-          let crlf = try self.snapshot("head\r\nold", "head\r\nnew\r\n")
-          XCTAssertEqual(
-            try crlf.request(
-              action: .stage, hunk: 0,
-              rows: self.ids(crlf) { $0.key.type == .addition }
-            ).result().version?.data,
-            Data("head\r\nold\r\nnew\r\n".utf8))
+        }
+
+        for (old, new, expected) in [
+          ("old", "new\n", "old\nnew\n"),
+          ("head\r\nold", "head\r\nnew\r\n", "head\r\nold\r\nnew\r\n"),
+        ] {
+          it("uses the existing separator when appending to \(old.debugDescription)") {
+            let diff = try self.snapshot(old, new)
+            let additions = self.ids(diff) { $0.key.type == .addition }
+
+            XCTAssertEqual(try diff.request(action: .stage, hunk: 0, rows: additions).result().version?.data,
+                           Data(expected.utf8))
+          }
         }
       }
 
       context("without a terminator in either source") {
-        it("inserts only the necessary separator and rejects malformed row IDs") {
-          let diff = try self.snapshot("old", "new")
-          let additions = self.ids(diff) { $0.key.type == .addition }
-          let deletions = self.ids(diff) { $0.key.type == .deletion }
-          XCTAssertEqual(
-            try diff.request(action: .stage, hunk: 0, rows: additions).result()
-              .version?.data,
-            Data("old\nnew".utf8))
-          XCTAssertEqual(
-            try diff.request(action: .discard, hunk: 0, rows: deletions).result()
-              .version?.data,
-            Data("old\nnew".utf8))
-          XCTAssertNil(LineDiffRowID("00:1"))
-          XCTAssertNil(LineDiffRowID("0:-1"))
-          XCTAssertNil(LineDiffRowID("0:1:2"))
-          XCTAssertThrowsError(
-            try diff.request(action: .stage, hunk: 0, rows: ["0:01"]))
+        for action in [LineDiffAction.stage, .discard] {
+          it("inserts only the necessary separator for \(action.rawValue)") {
+            let diff = try self.snapshot("old", "new")
+            let type: DiffLineType = action == .stage ? .addition : .deletion
+            let rows = self.ids(diff) { $0.key.type == type }
+
+            XCTAssertEqual(try diff.request(action: action, hunk: 0, rows: rows).result().version?.data,
+                           Data("old\nnew".utf8))
+          }
+        }
+      }
+
+      context("with malformed row IDs") {
+        for id in ["00:1", "0:-1", "0:1:2", "0:01"] {
+          it("rejects \(id)") {
+            let diff = try self.snapshot("old", "new")
+
+            XCTAssertNil(LineDiffRowID(id))
+            XCTAssertThrowsError(try diff.request(action: .stage, hunk: 0, rows: [id]))
+          }
         }
       }
     }
@@ -281,64 +283,82 @@ final class LineDiffTests: Rundown.TestCase
   func testFileExistenceAndValidation() throws
   {
     try spec("Selected-line request policy") {
-      context("with added, deleted, and existing empty files") {
-        it("keeps partial file existence separate from empty bytes") {
-          let added = try self.snapshot(nil, "one\ntwo\n")
-          let rows = self.ids(added)
-          XCTAssertEqual(
-            try added.request(action: .stage, hunk: 0, rows: [rows[0]]).result()
-              .version?.data,
-            Data("one\n".utf8))
-          XCTAssertEqual(
-            try added.request(action: .discard, hunk: 0, rows: [rows[0]]).result()
-              .version?.data,
-            Data("two\n".utf8))
-          XCTAssertNil(
-            try added.request(action: .discard, hunk: 0, rows: rows).result()
-              .version)
-          let deleted = try self.snapshot("one\ntwo\n", nil)
-          XCTAssertEqual(
-            try deleted.request(
-              action: .discard, hunk: 0,
-              rows: [self.ids(deleted)[1]]
-            ).result().version?.data,
-            Data("two\n".utf8))
-          XCTAssertNil(
-            try deleted.request(action: .stage, hunk: 0, rows: self.ids(deleted))
-              .result().version)
-          let emptied = try self.snapshot("one\n", "")
-          XCTAssertNotNil(
-            try emptied.request(action: .stage, hunk: 0, rows: self.ids(emptied))
-              .result().version)
+      context("with an added file") {
+        it("stages only the selected addition") {
+          let diff = try self.snapshot(nil, "one\ntwo\n")
+          let rows = self.ids(diff)
+
+          XCTAssertEqual(try diff.request(action: .stage, hunk: 0, rows: [rows[0]]).result().version?.data,
+                         Data("one\n".utf8))
+        }
+
+        it("discards only the selected addition") {
+          let diff = try self.snapshot(nil, "one\ntwo\n")
+          let rows = self.ids(diff)
+
+          XCTAssertEqual(try diff.request(action: .discard, hunk: 0, rows: [rows[0]]).result().version?.data,
+                         Data("two\n".utf8))
+        }
+
+        it("removes the file when all additions are discarded") {
+          let diff = try self.snapshot(nil, "one\ntwo\n")
+
+          XCTAssertNil(try diff.request(action: .discard, hunk: 0, rows: self.ids(diff)).result().version)
+        }
+      }
+
+      context("with a deleted file") {
+        it("restores only the selected old line") {
+          let diff = try self.snapshot("one\ntwo\n", nil)
+          let rows = self.ids(diff)
+
+          XCTAssertEqual(try diff.request(action: .discard, hunk: 0, rows: [rows[1]]).result().version?.data,
+                         Data("two\n".utf8))
+        }
+
+        it("removes the file when all deletions are staged") {
+          let diff = try self.snapshot("one\ntwo\n", nil)
+
+          XCTAssertNil(try diff.request(action: .stage, hunk: 0, rows: self.ids(diff)).result().version)
+        }
+      }
+
+      context("with an existing empty file") {
+        it("preserves existence when staging the empty content") {
+          let diff = try self.snapshot("one\n", "")
+
+          XCTAssertEqual(try diff.request(action: .stage, hunk: 0, rows: self.ids(diff)).result().version?.data,
+                         Data())
         }
       }
 
       context("with multiple hunks") {
-        it("limits actions to one hunk and rejects invalid rows and contexts") {
-          let old = (1...30).map { "line \($0)\n" }.joined()
-          let new = old.replacingOccurrences(of: "line 2\n", with: "two\n")
-            .replacingOccurrences(of: "line 28\n", with: "twenty eight\n")
-          let diff = try self.snapshot(old, new, context: 0)
+        it("limits changes to the requested hunk") {
+          let diff = try self.twoHunkSnapshot()
+          let expected = self.originalLines.replacingOccurrences(of: "line 2\n", with: "two\n")
+
           XCTAssertEqual(diff.hunks.count, 2)
-          XCTAssertEqual(
-            try diff.request(action: .stage, hunk: 0, rows: self.ids(diff))
-              .result().version?.data,
-            Data(old.replacingOccurrences(of: "line 2\n", with: "two\n").utf8))
-          XCTAssertThrowsError(
-            try diff.request(
-              action: .stage, hunk: 0, rows: self.ids(diff, hunk: 1)))
-          XCTAssertThrowsError(
-            try diff.request(action: .stage, hunk: -1, rows: []))
-          XCTAssertThrowsError(
-            try diff.request(action: .stage, hunk: 0, rows: ["0:999"]))
-          XCTAssertThrowsError(
-            try diff.request(action: .unstage, hunk: 0, rows: self.ids(diff)))
-          let both = self.ids(diff)
-          XCTAssertEqual(
-            try diff.request(action: .stage, hunk: 0, rows: both + both).result()
-              .version?.data,
-            try diff.request(action: .stage, hunk: 0, rows: both).result().version?
-              .data)
+          XCTAssertEqual(try diff.request(action: .stage, hunk: 0, rows: self.ids(diff)).result().version?.data,
+                         Data(expected.utf8))
+        }
+
+        for (hunk, rows, action) in [
+          (0, ["1:0"], LineDiffAction.stage), (-1, [], .stage),
+          (0, ["0:999"], .stage), (0, ["0:0"], .unstage),
+        ] {
+          it("rejects \(action.rawValue) of \(rows) in hunk \(hunk)") {
+            let diff = try self.twoHunkSnapshot()
+
+            XCTAssertThrowsError(try diff.request(action: action, hunk: hunk, rows: rows))
+          }
+        }
+
+        it("deduplicates selected row IDs") {
+          let diff = try self.twoHunkSnapshot()
+          let rows = self.ids(diff)
+
+          XCTAssertEqual(try diff.request(action: .stage, hunk: 0, rows: rows + rows).result().version?.data,
+                         try diff.request(action: .stage, hunk: 0, rows: rows).result().version?.data)
         }
       }
     }
@@ -347,53 +367,74 @@ final class LineDiffTests: Rundown.TestCase
   func testWhitespaceFiltering() throws
   {
     try spec("Filtered diff hunks") {
-      context("with whitespace filters enabled") {
-        it("blocks actions only where whitespace changes are actually hidden") {
-          for setting in [WhitespaceSetting.ignoreAll, .ignoreEOL] {
-            let clean = try self.snapshot(
-              "a\nold\nz\n", "a\nnew\nz\n", whitespace: setting)
-            XCTAssertFalse(clean.hunks[0].hiddenWhitespace)
-            let hidden = try self.snapshot(
-              "a \nold\nz\n", "a\nnew\nz\n", whitespace: setting)
-            XCTAssertTrue(hidden.hunks[0].hiddenWhitespace)
-            XCTAssertThrowsError(
-              try hidden.request(action: .stage, hunk: 0, rows: self.ids(hidden)))
-            let allHidden = try self.snapshot("a \n", "a\n", whitespace: setting)
-            XCTAssertEqual(allHidden.hunks.count, 1)
-            XCTAssertTrue(allHidden.hunks[0].placeholder)
+      for setting in [WhitespaceSetting.ignoreAll, .ignoreEOL] {
+        context("with \(setting) filtering") {
+          it("allows line actions when no changes are hidden") {
+            let diff = try self.snapshot("a\nold\nz\n", "a\nnew\nz\n", whitespace: setting)
+
+            XCTAssertFalse(diff.hunks[0].hiddenWhitespace)
+            XCTAssertNoThrow(try diff.request(action: .stage, hunk: 0, rows: self.ids(diff)))
+          }
+
+          it("blocks line actions when whitespace changes are hidden") {
+            let diff = try self.snapshot("a \nold\nz\n", "a\nnew\nz\n", whitespace: setting)
+
+            XCTAssertTrue(diff.hunks[0].hiddenWhitespace)
+            XCTAssertThrowsError(try diff.request(action: .stage, hunk: 0, rows: self.ids(diff)))
+          }
+
+          it("retains a placeholder when the entire hunk is hidden") {
+            let diff = try self.snapshot("a \n", "a\n", whitespace: setting)
+
+            XCTAssertEqual(diff.hunks.count, 1)
+            XCTAssertTrue(diff.hunks[0].placeholder)
           }
         }
       }
 
       context("with hidden changes in another hunk") {
-        it("preserves hidden edits and orders fully hidden placeholders") {
-          let old = (1...30).map { "line \($0)\n" }.joined()
-          let new = old.replacingOccurrences(of: "line 2\n", with: "line 2 \n")
-            .replacingOccurrences(of: "line 28\n", with: "changed\n")
-          let diff = try self.snapshot(
-            old, new, whitespace: .ignoreEOL, context: 2)
+        it("preserves hidden edits when staging a visible hunk") {
+          let diff = try self.filteredSnapshot()
+          let result = try diff.request(action: .stage, hunk: 1, rows: self.ids(diff, hunk: 1)).result()
+          let expected = self.originalLines.replacingOccurrences(of: "line 28\n", with: "changed\n")
+
           XCTAssertEqual(diff.hunks.count, 2)
           XCTAssertTrue(diff.hunks[0].placeholder)
           XCTAssertFalse(diff.hunks[1].hiddenWhitespace)
-          let result = try diff.request(
-            action: .stage, hunk: 1, rows: self.ids(diff, hunk: 1)
-          ).result()
-          XCTAssertEqual(
-            result.version?.data,
-            Data(old.replacingOccurrences(of: "line 28\n", with: "changed\n").utf8)
-          )
-          let allHidden = new.replacingOccurrences(
-            of: "changed\n", with: "line 28 \n")
-          let hidden = try self.snapshot(
-            old, allHidden, whitespace: .ignoreEOL, context: 2)
-          XCTAssertEqual(hidden.hunks.count, 2)
-          XCTAssertTrue(hidden.hunks.allSatisfy(\.placeholder))
-          XCTAssertLessThan(
-            hidden.hunks[0].sourcePosition, hidden.hunks[1].sourcePosition)
+          XCTAssertEqual(result.version?.data, Data(expected.utf8))
+        }
+
+        it("orders fully hidden placeholders by source position") {
+          let diff = try self.filteredSnapshot(allHidden: true)
+
+          XCTAssertEqual(diff.hunks.count, 2)
+          XCTAssertTrue(diff.hunks.allSatisfy(\.placeholder))
+          XCTAssertLessThan(diff.hunks[0].sourcePosition, diff.hunks[1].sourcePosition)
         }
       }
     }
   }
+
+  private var originalLines: String
+  { (1...30).map { "line \($0)\n" }.joined() }
+
+  private func twoHunkSnapshot() throws -> LineDiffSnapshot
+  {
+    let new = originalLines.replacingOccurrences(of: "line 2\n", with: "two\n")
+                           .replacingOccurrences(of: "line 28\n", with: "twenty eight\n")
+
+    return try snapshot(originalLines, new, context: 0)
+  }
+
+  private func filteredSnapshot(allHidden: Bool = false) throws -> LineDiffSnapshot
+  {
+    let lastLine = allHidden ? "line 28 \n" : "changed\n"
+    let new = originalLines.replacingOccurrences(of: "line 2\n", with: "line 2 \n")
+                           .replacingOccurrences(of: "line 28\n", with: lastLine)
+
+    return try snapshot(originalLines, new, whitespace: .ignoreEOL, context: 2)
+  }
+
 }
 
 @MainActor
@@ -422,6 +463,9 @@ private final class LineSelectionWebFixture
 
   func close()
   {
+    if let sheet = window?.attachedSheet {
+      NSApp.endSheet(sheet, returnCode: NSApplication.ModalResponse.alertSecondButtonReturn.rawValue)
+    }
     window?.orderOut(nil)
     web?.navigationDelegate = nil
     renderer = nil
@@ -432,15 +476,18 @@ private final class LineSelectionWebFixture
 
   func load(
     old: String = "a\nb\nc\nd\n", new: String = "a\nB\nc\nD\n",
-    context: UInt = 3, whitespace: WhitespaceSetting = .showAll
+    context: UInt = 3, whitespace: WhitespaceSetting = .showAll,
+    oldExists: Bool = true
   ) async throws -> LineDiffSnapshot
   {
     XTRepository.initialize()
+
     let snapshot = try LineDiffSnapshot(
-      path: "file.txt", old: .init(data: Data(old.utf8)),
+      path: "file.txt", old: oldExists ? .init(data: Data(old.utf8)) : nil,
       new: .init(data: Data(new.utf8)),
       whitespace: whitespace, contextLines: context)
     let controller = FileDiffController()
+
     renderer = controller
     web = WKWebView(frame: .init(x: 0, y: 0, width: 950, height: 650))
     navigation = Navigation()
@@ -557,22 +604,12 @@ final class DiffSelectionWebTests: Rundown.TestCase
     }
 
     try await spec("Gutter and text selection") {
-      context("with native text selection") {
-        it(
-          "preserves contained text selections while supporting gutter modifiers",
-          using: pages
-        ) { page in
+      context("with gutter modifiers") {
+        it("replaces, extends, and toggles selected rows", using: pages) {
+          page in
           _ = try await page.load()
           try await page.run("testGutter('0:1'); testGutter('0:5', true)")
           try await page.assertRows(["0:1", "0:5"])
-          try await page.run("testText('0:1', 0, '0:1', 1)")
-          try await page.assertRows(["0:1", "0:5"])
-          let text =
-            try await page.web.evaluateJavaScript("getSelection().toString()")
-            as? String
-          XCTAssertEqual(text, "b")
-          try await page.run("testText('0:2', 0, '0:2', 1)")
-          try await page.assertRows(["0:2"])
           try await page.run("testGutter('0:1'); testGutter('0:5', false, true)")
           try await page.assertRows(["0:1", "0:2", "0:4", "0:5"])
           try await page.run("testGutter('0:2', true)")
@@ -580,62 +617,101 @@ final class DiffSelectionWebTests: Rundown.TestCase
           try await page.run("testGutter('0:1')")
           try await page.assertRows(["0:1"])
         }
+      }
 
-        it(
-          "selects touched changed lines and excludes a range endpoint at the next row",
-          using: pages
-        ) { page in
+      context("with native text selection") {
+        it("preserves contained selections and replaces selections outside them", using: pages) {
+          page in
+          _ = try await page.load()
+          try await page.run("testGutter('0:1'); testGutter('0:5', true); testText('0:1', 0, '0:1', 1)")
+
+          let text = try await page.web.evaluateJavaScript("getSelection().toString()") as? String
+
+          XCTAssertEqual(text, "b")
+          try await page.assertRows(["0:1", "0:5"])
+          try await page.run("testText('0:2', 0, '0:2', 1)")
+          try await page.assertRows(["0:2"])
+        }
+
+        it("selects a changed line by clicking its text", using: pages) {
+          page in
           _ = try await page.load()
           try await page.run("testText('0:1', 0, '0:1', 0)")
           try await page.assertRows(["0:1"])
+        }
+
+        it("excludes a range endpoint at the next row's start", using: pages) {
+          page in
+          _ = try await page.load()
           try await page.run("testText('0:2', 0, '0:4', 0)")
+
+          let text = try await page.web.evaluateJavaScript("getSelection().toString()") as? String
+
           try await page.assertRows(["0:2"])
-          let text =
-            try await page.web.evaluateJavaScript("getSelection().toString()")
-            as? String
           XCTAssertTrue(text?.contains("B") == true)
           XCTAssertFalse(text?.contains("D") == true)
+        }
+
+        it("selects changed rows across gaps without changing copied text", using: pages) {
+          page in
+          _ = try await page.load()
+          try await page.run("testGutter('0:1'); testGutter('0:5', true); testText('0:1', 0, '0:5', 1)")
+
+          let text = try await page.web.evaluateJavaScript("getSelection().toString()") as? String
+
+          try await page.assertRows(["0:1", "0:2", "0:4", "0:5"])
+          XCTAssertEqual(text, "b\nB\nc\nd\nD")
         }
       }
 
       context("with dragging and keyboard ranges") {
-        it(
-          "selects changed rows across gaps without changing copied text",
-          using: pages
-        ) { page in
+        for (first, last) in [("0:1", "0:5"), ("0:5", "0:1")] {
+          it("focuses the endpoint after dragging from \(first) to \(last)", using: pages) {
+            page in
+            _ = try await page.load()
+            try await page.run("testDrag('\(first)', '\(last)')")
+
+            let focused = try await page.web.evaluateJavaScript(
+              "document.activeElement.closest('[data-row]').dataset.row") as? String
+
+            try await page.assertRows(["0:1", "0:2", "0:4", "0:5"])
+            XCTAssertEqual(focused, last)
+          }
+        }
+
+        it("extends the selected range with Shift and arrow keys", using: pages) {
+          page in
           _ = try await page.load()
-          try await page.run("testDrag('0:1', '0:5')")
-          try await page.assertRows(["0:1", "0:2", "0:4", "0:5"])
-          let downwardFocus = try await page.web.evaluateJavaScript(
-            "document.activeElement.closest('[data-row]').dataset.row")
-            as? String
-          XCTAssertEqual(downwardFocus, "0:5")
-          try await page.run("testDrag('0:5', '0:1')")
-          try await page.assertRows(["0:1", "0:2", "0:4", "0:5"])
-          let upwardFocus = try await page.web.evaluateJavaScript(
-            "document.activeElement.closest('[data-row]').dataset.row")
-            as? String
-          XCTAssertEqual(upwardFocus, "0:1")
-          try await page.run(
-            "testGutter('0:1'); testGutter('0:5', true); testText('0:1', 0, '0:5', 1)"
-          )
-          try await page.assertRows(["0:1", "0:2", "0:4", "0:5"])
-          let text =
-            try await page.web.evaluateJavaScript("getSelection().toString()")
-            as? String
-          XCTAssertEqual(text, "b\nB\nc\nd\nD")
-          try await page.run(
-            """
+          try await page.run("""
             testGutter('0:1');
             document.querySelector('[data-row="0:1"] .gutter-control').dispatchEvent(
               new KeyboardEvent('keydown', {key:'ArrowDown', shiftKey:true, bubbles:true}));
             """)
+
+          let focused = try await page.web.evaluateJavaScript(
+            "document.activeElement.closest('[data-row]').dataset.row") as? String
+
           try await page.assertRows(["0:1", "0:2"])
-          let focused =
-            try await page.web.evaluateJavaScript(
-              "document.activeElement.closest('[data-row]').dataset.row")
-            as? String
           XCTAssertEqual(focused, "0:2")
+        }
+
+        for event in ["pointercancel", "lostpointercapture"] {
+          it("ends the drag on \(event) and allows a new gesture", using: pages) {
+            page in
+            _ = try await page.load()
+            try await page.run("""
+              const gutter = document.querySelector('[data-row="0:1"] .gutter-control');
+              const start = gutter.getBoundingClientRect();
+              gutter.dispatchEvent(new PointerEvent('pointerdown',
+                {bubbles:true, pointerId:1, button:0, clientY:start.top + start.height / 2}));
+              gutter.dispatchEvent(new PointerEvent('\(event)', {bubbles:true, pointerId:1}));
+              document.dispatchEvent(new PointerEvent('pointermove',
+                {bubbles:true, pointerId:1, clientY:innerHeight}));
+              """)
+            try await page.assertRows(["0:1"])
+            try await page.run("testGutter('0:5')")
+            try await page.assertRows(["0:5"])
+          }
         }
       }
     }
@@ -651,8 +727,8 @@ final class DiffSelectionWebTests: Rundown.TestCase
 
     try await spec("Hunk actions and accessibility") {
       context("with selected lines in multiple hunks") {
-        it("keeps each header independent and leaves Space unbound", using: pages)
-        { page in
+        it("keeps each header independent and leaves Space unbound", using: pages) {
+          page in
           let old = (1...30).map { "line \($0)\n" }.joined()
           let new = old.replacingOccurrences(of: "line 2\n", with: "two\n")
             .replacingOccurrences(of: "line 28\n", with: "last\n")
@@ -684,10 +760,9 @@ final class DiffSelectionWebTests: Rundown.TestCase
       }
 
       context("with hidden whitespace") {
-        it(
-          "retains a labeled, disabled placeholder without selectable rows",
-          using: pages
-        ) { page in
+        it("retains a labeled, disabled placeholder without selectable rows",
+           using: pages) {
+          page in
           _ = try await page.load(old: "a \n", new: "a\n", whitespace: .ignoreEOL)
           let headers =
             try await page.web.evaluateJavaScript(
@@ -711,10 +786,9 @@ final class DiffSelectionWebTests: Rundown.TestCase
       }
 
       context("with a large diff") {
-        it(
-          "updates only affected rows and supports accessible activation",
-          using: pages
-        ) { page in
+        it("updates only affected rows and supports accessible activation",
+           using: pages) {
+          page in
           let old = (1...1500).map { "old \($0)\n" }.joined()
           let new = (1...1500).map { "new \($0)\n" }.joined()
           _ = try await page.load(old: old, new: new, whitespace: .ignoreEOL)
@@ -754,7 +828,8 @@ final class DiffSelectionWebTests: Rundown.TestCase
 
     try await spec("Diff presentation and copying") {
       context("with selected rows") {
-        it("preserves row geometry and checked state", using: pages) { page in
+        it("preserves row geometry and checked state", using: pages) {
+          page in
           _ = try await page.load()
           let before =
             try await page.web.evaluateJavaScript(
@@ -771,26 +846,12 @@ final class DiffSelectionWebTests: Rundown.TestCase
               "document.querySelector('[data-row=\"0:1\"] .gutter-control').getAttribute('aria-checked')"
             ) as? String
           XCTAssertEqual(checked, "true")
-          let snapshot = self.expectation(description: "WebView preview")
-          page.web.takeSnapshot(with: nil) { image, error in
-            XCTAssertNil(error)
-            if let data = image?.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: data),
-              let png = bitmap.representation(using: .png, properties: [:])
-            {
-              try? png.write(
-                to: URL(fileURLWithPath: "/private/tmp/Xit-lines-diff-preview.png")
-              )
-            }
-            snapshot.fulfill()
-          }
-          await self.fulfillment(of: [snapshot], timeout: 5)
         }
       }
 
       context("with narrow windows and different appearances") {
-        it("keeps wrapped rows, headers, and selected states usable", using: pages)
-        { page in
+        it("keeps wrapped rows, headers, and selected states usable", using: pages) {
+          page in
           _ = try await page.load(
             old: "old\n", new: String(repeating: "wrapped text ", count: 50) + "\n"
           )
@@ -853,107 +914,247 @@ final class DiffSelectionWebTests: Rundown.TestCase
 @MainActor
 final class LineSelectionMessageTests: Rundown.TestCase
 {
+  @MainActor
   private final class Delegate: HunkStaging
   {
     var applied: [SelectedLineRequest] = []
     var defersCompletion = false
     var completions: [@MainActor (Error?) -> Void] = []
     var didApply: (() -> Void)?
+
     func stage(hunk: any DiffHunk) {}
     func unstage(hunk: any DiffHunk) {}
     func discard(hunk: any DiffHunk) {}
-    func apply(
-      selection: SelectedLineRequest,
-      completion: @escaping @MainActor (Error?) -> Void
-    )
+
+    func apply(selection: SelectedLineRequest,
+               completion: @escaping @MainActor (Error?) -> Void)
     {
       applied.append(selection)
       if defersCompletion { completions.append(completion) }
       else { completion(nil) }
       didApply?()
     }
+
+    func completeNext(_ error: Error?) throws
+    {
+      let completion = try XCTUnwrap(completions.first)
+
+      completions.removeFirst()
+      completion(error)
+    }
+  }
+
+  @MainActor
+  private final class MessageFixture
+  {
+    let controller = FileDiffController()
+    let delegate = Delegate()
+    let snapshot: LineDiffSnapshot
+    var params: [String: Any]
+
+    init() throws
+    {
+      XTRepository.initialize()
+
+      let old = (1...30).map { "line \($0)\n" }.joined()
+      let new = old.replacingOccurrences(of: "line 2\n", with: "TWO\n")
+                   .replacingOccurrences(of: "line 28\n", with: "LATER\n")
+
+      snapshot = try LineDiffSnapshot(path: "file.txt",
+                                      old: .init(data: Data(old.utf8)),
+                                      new: .init(data: Data(new.utf8)),
+                                      contextLines: 0)
+      params = [
+        "action": "lineSelection", "operation": "stage",
+        "generation": snapshot.generation.uuidString, "hunk": 0,
+        "rows": ["0:0"], "selection": ["0:0", "1:1"], "scrollY": 0.0,
+      ]
+      controller.stagingDelegate = delegate
+      controller.lineSnapshot = snapshot
+    }
+
+    func dispatch() throws
+    {
+      controller.handleLineMessage(try XCTUnwrap(LineSelectionMessage(params)))
+    }
+  }
+
+  @MainActor
+  private final class ActionFixture
+  {
+    let page: LineSelectionWebFixture
+    let delegate = Delegate()
+
+    init(testCase: XCTestCase)
+    {
+      page = LineSelectionWebFixture(testCase: testCase)
+      delegate.defersCompletion = true
+    }
+
+    func load(untracked: Bool) async throws
+    {
+      let snapshot = try await page.load(old: untracked ? "" : "old\n",
+                                         new: "one\ntwo\n", oldExists: !untracked)
+
+      page.connectController(snapshot: snapshot, delegate: delegate)
+    }
+
+    func select(_ rows: [String]) async throws
+    {
+      let data = try JSONSerialization.data(withJSONObject: rows)
+      let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+
+      try await page.run("""
+        \(json).forEach((id, index) => {
+          document.querySelector(`[data-row="${id}"] .gutter-control`)
+            .dispatchEvent(new MouseEvent('click', {bubbles:true, metaKey:index > 0}));
+        });
+        """)
+    }
+
+    func submit() async throws
+    {
+      let submitted = page.testCase.expectation(description: "Line action submitted")
+
+      delegate.didApply = { submitted.fulfill() }
+      try await page.run("document.querySelector('[data-line-action=stage]').click()")
+      await page.testCase.fulfillment(of: [submitted], timeout: 5)
+      delegate.didApply = nil
+    }
+
+    func assertControlsDisabled(_ expected: Bool,
+                                file: StaticString = #filePath, line: UInt = #line) async throws
+    {
+      let disabled = try await page.web.evaluateJavaScript("""
+        [...document.querySelectorAll('[data-line-action], .line-clear')]
+          .every(button => button.disabled === \(expected))
+        """) as? Bool
+
+      XCTAssertEqual(disabled, true, file: file, line: line)
+    }
+
+    func replaceSnapshot(path: String = "file.txt") async throws -> LineDiffSnapshot
+    {
+      let snapshot = try LineDiffSnapshot(path: path, old: page.renderer.lineSnapshot?.old,
+                                          new: .init(data: Data("one\ntwo\nexternal\n".utf8)))
+
+      page.renderer.resetLineSelection()
+      page.renderer.lineSnapshot = snapshot
+      try await page.display(snapshot)
+      return snapshot
+    }
+
+    func openDiscard(rows: [String]) async throws -> NSWindow
+    {
+      let began = page.testCase.expectation(forNotification: NSWindow.willBeginSheetNotification,
+                                           object: page.window)
+
+      // Attach the controller to the real test window so it presents an AppKit sheet.
+      page.renderer.view = page.web
+      try await select(rows)
+      try await page.run("document.querySelector('[data-line-action=discard]').click()")
+      await page.testCase.fulfillment(of: [began], timeout: 5)
+      return try XCTUnwrap(page.window.attachedSheet)
+    }
+
+    func respond(to sheet: NSWindow, with response: NSApplication.ModalResponse) async throws
+    {
+      let ended = page.testCase.expectation(forNotification: NSWindow.didEndSheetNotification,
+                                           object: page.window)
+
+      NSApp.endSheet(sheet, returnCode: response.rawValue)
+      await page.testCase.fulfillment(of: [ended], timeout: 5)
+      try await page.run("true")
+    }
+  }
+
+  private let messages = MainActorFixture {
+    try MessageFixture()
+  }
+
+  private func actions(untracked: Bool = false) -> AsyncMainActorFixture<ActionFixture>
+  {
+    AsyncMainActorFixture {
+      let fixture = ActionFixture(testCase: self)
+
+      do {
+        try await fixture.load(untracked: untracked)
+        return fixture
+      }
+      catch {
+        fixture.page.close()
+        throw error
+      }
+    } cleanup: { fixture in
+      fixture.page.close()
+    }
   }
 
   func testNativeMessages() throws
   {
     try spec("Native line-selection messages") {
-      context("with malformed or stale payloads") {
-        it("rejects invalid requests and dispatches only the current hunk") {
-          XTRepository.initialize()
-          let old = (1...30).map { "\($0)\n" }.joined()
-          let new = old.replacingOccurrences(of: "2\n", with: "TWO\n")
-            .replacingOccurrences(of: "28\n", with: "LATER\n")
-          let snapshot = try LineDiffSnapshot(
-            path: "file.txt", old: .init(data: Data(old.utf8)),
-            new: .init(data: Data(new.utf8)), contextLines: 0)
-          let controller = FileDiffController()
-          let delegate = Delegate()
-          controller.stagingDelegate = delegate
-          controller.lineSnapshot = snapshot
-          var params: [String: Any] = [
-            "action": "lineSelection", "operation": "stage",
-            "generation": snapshot.generation.uuidString,
-            "hunk": 0, "rows": ["0:0"], "selection": ["0:0", "1:1"],
-            "scrollY": 0.0,
-          ]
-          params["rows"] = ["1:1"]
-          controller.handleLineMessage(try XCTUnwrap(LineSelectionMessage(params)))
-          XCTAssertTrue(delegate.applied.isEmpty)
-          params["rows"] = ["0:0"]
-          params["generation"] = UUID().uuidString
-          controller.handleLineMessage(try XCTUnwrap(LineSelectionMessage(params)))
-          XCTAssertTrue(delegate.applied.isEmpty)
-          params["generation"] = snapshot.generation.uuidString
-          controller.handleLineMessage(try XCTUnwrap(LineSelectionMessage(params)))
-          XCTAssertEqual(delegate.applied.count, 1)
-          XCTAssertEqual(delegate.applied[0].rows, ["0:0"])
-          params["operation"] = "unknown"
-          XCTAssertNil(LineSelectionMessage(params))
-          params["operation"] = "stage"
-          params["rows"] = [42]
-          XCTAssertNil(LineSelectionMessage(params))
-          controller.clear()
-          XCTAssertNil(controller.lineSnapshot)
-          XCTAssertNil(controller.patch)
+      context("with malformed payloads") {
+        for (key, value) in [("operation", "unknown" as Any), ("rows", [42] as Any),
+                             ("scrollY", Double.nan as Any), ("scrollY", Double.infinity as Any)] {
+          it("rejects an invalid \(key): \(value)", using: messages) {
+            fixture in
+            fixture.params[key] = value
+            XCTAssertNil(LineSelectionMessage(fixture.params))
+          }
         }
       }
 
-      context("after settings, notices, or navigation change") {
-        it("invalidates previously captured actions") {
-          XTRepository.initialize()
-          let snapshot = try LineDiffSnapshot(
-            path: "file.txt",
-            old: .init(data: Data("old\n".utf8)),
-            new: .init(data: Data("new\n".utf8)))
-          let params: [String: Any] = [
-            "action": "lineSelection", "operation": "stage",
-            "generation": snapshot.generation.uuidString, "hunk": 0,
-            "rows": ["0:0"], "selection": ["0:0"], "scrollY": 0.0,
-          ]
-          let message = try XCTUnwrap(LineSelectionMessage(params))
-          let controller = FileDiffController()
-          let delegate = Delegate()
-          controller.stagingDelegate = delegate
-          controller.lineSnapshot = snapshot
-          controller.whitespace =
-            controller.whitespace == .showAll ? .ignoreEOL : .showAll
-          XCTAssertNil(controller.lineSnapshot)
-          controller.handleLineMessage(message)
-          controller.lineSnapshot = snapshot
-          controller.contextLines += 1
-          XCTAssertNil(controller.lineSnapshot)
-          controller.handleLineMessage(message)
-          for notice in [PatchMaker.PatchResult.binary, .noDifference] {
-            controller.lineSnapshot = snapshot
-            controller.loadOrNotify(diffResult: notice)
-            XCTAssertNil(controller.lineSnapshot)
-            XCTAssertNil(controller.diffMaker)
-            controller.handleLineMessage(message)
+      context("with valid payloads") {
+        it("dispatches only the requested hunk", using: messages) {
+          fixture in
+          try fixture.dispatch()
+          XCTAssertEqual(fixture.delegate.applied.count, 1)
+          XCTAssertEqual(fixture.delegate.applied.first?.rows, ["0:0"])
+        }
+
+        it("rejects rows from another hunk", using: messages) {
+          fixture in
+          fixture.params["rows"] = ["1:1"]
+          try fixture.dispatch()
+          XCTAssertTrue(fixture.delegate.applied.isEmpty)
+        }
+
+        it("rejects an outdated generation", using: messages) {
+          fixture in
+          fixture.params["generation"] = UUID().uuidString
+          try fixture.dispatch()
+          XCTAssertTrue(fixture.delegate.applied.isEmpty)
+        }
+
+        it("ignores actions without a staging delegate", using: messages) {
+          fixture in
+          fixture.controller.stagingDelegate = nil
+          try fixture.dispatch()
+          XCTAssertFalse(fixture.controller.lineBusy)
+          XCTAssertNil(fixture.controller.pendingLineSelection)
+        }
+      }
+
+      context("after the displayed diff changes") {
+        for change in ["whitespace", "context", "binary", "no difference", "navigation", "clear"] {
+          it("invalidates captured actions after \(change)", using: messages) {
+            fixture in
+            switch change {
+              case "whitespace":
+                fixture.controller.whitespace =
+                  fixture.controller.whitespace == .showAll ? .ignoreEOL : .showAll
+              case "context": fixture.controller.contextLines += 1
+              case "binary": fixture.controller.loadOrNotify(diffResult: .binary)
+              case "no difference": fixture.controller.loadOrNotify(diffResult: .noDifference)
+              case "navigation": fixture.controller.load(selection: [])
+              default: fixture.controller.clear()
+            }
+            try fixture.dispatch()
+            XCTAssertNil(fixture.controller.lineSnapshot)
+            XCTAssertNil(fixture.controller.patch)
+            XCTAssertNil(fixture.controller.diffMaker)
+            XCTAssertTrue(fixture.delegate.applied.isEmpty)
           }
-          controller.lineSnapshot = snapshot
-          controller.load(selection: [])
-          controller.handleLineMessage(message)
-          XCTAssertTrue(delegate.applied.isEmpty)
         }
       }
     }
@@ -961,119 +1162,139 @@ final class LineSelectionMessageTests: Rundown.TestCase
 
   func testActionCompletion() async throws
   {
-    let pages = MainActorFixture {
-      LineSelectionWebFixture(testCase: self)
-    } cleanup: { page in
-      page.close()
-    }
-
     try await spec("Pending line actions") {
-      context("when an action fails") {
-        it(
-          "ignores duplicate requests, restores controls, and retries the same selection once",
-          using: pages
-        ) { page in
-          let snapshot = try await page.load()
-          let delegate = Delegate()
-          delegate.defersCompletion = true
-          page.connectController(snapshot: snapshot, delegate: delegate)
-          let submitted = self.expectation(description: "First action submitted")
-          delegate.didApply = { submitted.fulfill() }
-          try await page.run(
-            "testGutter('0:1'); document.querySelector('[data-line-action=stage]').click()")
-          await self.fulfillment(of: [submitted], timeout: 5)
-          XCTAssertTrue(page.renderer.lineBusy)
-          XCTAssertTrue(page.renderer.lineApplying)
-          let pending = try XCTUnwrap(page.renderer.pendingLineSelection)
+      context("while submission is pending") {
+        it("ignores duplicate browser and native requests", using: actions()) {
+          fixture in
+          try await fixture.select(["0:1"])
+          try await fixture.submit()
+
+          let snapshot = try XCTUnwrap(fixture.page.renderer.lineSnapshot)
           let duplicate = try XCTUnwrap(LineSelectionMessage([
             "action": "lineSelection", "operation": "stage",
             "generation": snapshot.generation.uuidString, "hunk": 0,
-            "rows": Array(pending.request.rows), "selection": pending.selected,
-            "scrollY": 0.0,
+            "rows": ["0:1"], "selection": ["0:1"], "scrollY": 0.0,
           ]))
-          page.renderer.handleLineMessage(duplicate)
-          try await page.run("document.querySelector('[data-line-action=stage]').click()")
-          XCTAssertEqual(delegate.applied.count, 1)
-          let disabled = try await page.web.evaluateJavaScript(
-            "[...document.querySelectorAll('[data-line-action], .line-clear')].every(button => button.disabled)"
-          ) as? Bool
-          XCTAssertEqual(disabled, true)
 
-          let failed = try XCTUnwrap(delegate.completions.first)
-          delegate.completions.removeFirst()
-          failed(RepoError.patchMismatch)
-          XCTAssertFalse(page.renderer.lineBusy)
-          XCTAssertFalse(page.renderer.lineApplying)
-          XCTAssertNil(page.renderer.pendingLineSelection)
-          try await page.assertRows(["0:1"])
-          let enabled = try await page.web.evaluateJavaScript(
-            "[...document.querySelectorAll('[data-line-action], .line-clear')].every(button => !button.disabled)"
-          ) as? Bool
-          XCTAssertEqual(enabled, true)
+          fixture.page.renderer.handleLineMessage(duplicate)
+          try await fixture.page.run("document.querySelector('[data-line-action=stage]').click()")
+          XCTAssertEqual(fixture.delegate.applied.count, 1)
+          try await fixture.assertControlsDisabled(true)
+        }
+      }
 
-          let retried = self.expectation(description: "Retry submitted")
-          delegate.didApply = { retried.fulfill() }
-          try await page.run("document.querySelector('[data-line-action=stage]').click()")
-          await self.fulfillment(of: [retried], timeout: 5)
-          XCTAssertEqual(delegate.applied.count, 2)
-          XCTAssertEqual(delegate.applied[1].rows, pending.request.rows)
-          let completed = try XCTUnwrap(delegate.completions.first)
-          delegate.completions.removeFirst()
-          completed(nil)
-          XCTAssertFalse(page.renderer.lineBusy)
-          XCTAssertFalse(page.renderer.lineApplying)
-          XCTAssertEqual(page.renderer.pendingLineSelection?.selected, ["0:1"])
-          XCTAssertTrue(delegate.completions.isEmpty)
+      context("when the staging delegate disappears") {
+        it("restores browser controls without dispatching a write", using: actions()) {
+          fixture in
+          fixture.page.renderer.stagingDelegate = nil
+          try await fixture.select(["0:1"])
+          try await fixture.page.run("document.querySelector('[data-line-action=stage]').click()")
+          try await fixture.page.run("true")
+          XCTAssertTrue(fixture.delegate.applied.isEmpty)
+          XCTAssertFalse(fixture.page.renderer.lineBusy)
+          try await fixture.assertControlsDisabled(false)
+        }
+      }
+
+      context("when submission fails") {
+        it("restores controls and preserves the selection", using: actions()) {
+          fixture in
+          try await fixture.select(["0:1"])
+          try await fixture.submit()
+          try fixture.delegate.completeNext(RepoError.patchMismatch)
+          XCTAssertFalse(fixture.page.renderer.lineBusy)
+          XCTAssertFalse(fixture.page.renderer.lineApplying)
+          XCTAssertNil(fixture.page.renderer.pendingLineSelection)
+          try await fixture.page.assertRows(["0:1"])
+          try await fixture.assertControlsDisabled(false)
+        }
+
+        it("retries the same selection once", using: actions()) {
+          fixture in
+          try await fixture.select(["0:1"])
+          try await fixture.submit()
+          try fixture.delegate.completeNext(RepoError.patchMismatch)
+          try await fixture.submit()
+          try fixture.delegate.completeNext(nil)
+          XCTAssertEqual(fixture.delegate.applied.count, 2)
+          XCTAssertEqual(fixture.delegate.applied[0].rows, fixture.delegate.applied[1].rows)
+          XCTAssertFalse(fixture.page.renderer.lineBusy)
+          XCTAssertFalse(fixture.page.renderer.lineApplying)
+          XCTAssertEqual(fixture.page.renderer.pendingLineSelection?.selected, ["0:1"])
+          XCTAssertTrue(fixture.delegate.completions.isEmpty)
         }
       }
 
       context("after navigation replaces a pending action") {
-        it(
-          "clears the old selection and ignores its completion while a new action is pending",
-          using: pages
-        ) { page in
-          let snapshot = try await page.load()
-          let delegate = Delegate()
-          delegate.defersCompletion = true
-          page.connectController(snapshot: snapshot, delegate: delegate)
-          let submitted = self.expectation(description: "Old action submitted")
-          delegate.didApply = { submitted.fulfill() }
-          try await page.run(
-            "testGutter('0:1'); document.querySelector('[data-line-action=stage]').click()")
-          await self.fulfillment(of: [submitted], timeout: 5)
+        it("clears the previous selection", using: actions()) {
+          fixture in
+          try await fixture.select(["0:1"])
+          try await fixture.submit()
+          await fixture.page.navigate { fixture.page.renderer.load(selection: []) }
+          XCTAssertNil(fixture.page.renderer.lineSnapshot)
+          XCTAssertNil(fixture.page.renderer.pendingLineSelection)
+          XCTAssertFalse(fixture.page.renderer.lineBusy)
+          _ = try await fixture.replaceSnapshot(path: "other.txt")
+          try await fixture.page.assertRows([])
+        }
 
-          let next = try LineDiffSnapshot(
-            path: "other.txt", old: .init(data: Data("before\n".utf8)),
-            new: .init(data: Data("after\n".utf8)))
-          await page.navigate { page.renderer.load(selection: []) }
-          XCTAssertNil(page.renderer.pendingLineSelection)
-          XCTAssertFalse(page.renderer.lineBusy)
-          page.renderer.lineSnapshot = next
-          try await page.display(next)
-          try await page.assertRows([])
-          let current = self.expectation(description: "New action submitted")
-          delegate.didApply = { current.fulfill() }
-          try await page.run(
-            "document.querySelector('[data-row=\"0:1\"] .gutter-control').click(); document.querySelector('[data-line-action=stage]').click()")
-          await self.fulfillment(of: [current], timeout: 5)
-          XCTAssertEqual(delegate.applied.count, 2)
-          let previous = try XCTUnwrap(delegate.completions.first)
-          delegate.completions.removeFirst()
-          previous(RepoError.patchMismatch)
-          XCTAssertTrue(page.renderer.lineBusy)
-          XCTAssertTrue(page.renderer.lineApplying)
-          XCTAssertEqual(
-            page.renderer.pendingLineSelection?.request.snapshot.generation,
-            next.generation)
-          let stillDisabled = try await page.web.evaluateJavaScript(
-            "document.querySelector('[data-line-action=stage]').disabled") as? Bool
-          XCTAssertEqual(stillDisabled, true)
-          let completed = try XCTUnwrap(delegate.completions.first)
-          delegate.completions.removeFirst()
-          completed(RepoError.patchMismatch)
-          XCTAssertFalse(page.renderer.lineBusy)
-          XCTAssertFalse(page.renderer.lineApplying)
-          try await page.assertRows(["0:1"])
+        it("ignores the old completion while a new action is pending", using: actions()) {
+          fixture in
+          try await fixture.select(["0:1"])
+          try await fixture.submit()
+
+          let next = try await fixture.replaceSnapshot(path: "other.txt")
+
+          try await fixture.select(["0:1"])
+          try await fixture.submit()
+          try fixture.delegate.completeNext(RepoError.patchMismatch)
+          XCTAssertTrue(fixture.page.renderer.lineBusy)
+          XCTAssertTrue(fixture.page.renderer.lineApplying)
+          XCTAssertEqual(fixture.page.renderer.pendingLineSelection?.request.snapshot.generation,
+                         next.generation)
+          try await fixture.assertControlsDisabled(true)
+          try fixture.delegate.completeNext(RepoError.patchMismatch)
+          XCTAssertFalse(fixture.page.renderer.lineBusy)
+          try await fixture.page.assertRows(["0:1"])
+        }
+      }
+    }
+  }
+
+  func testDiscardConfirmation() async throws
+  {
+    try await spec("Captured discard confirmations") {
+      context("when the current confirmation is canceled") {
+        it("preserves selection without dispatching a write", using: actions(untracked: true)) {
+          fixture in
+          let sheet = try await fixture.openDiscard(rows: ["0:0"])
+
+          try await fixture.respond(to: sheet, with: .alertSecondButtonReturn)
+          XCTAssertTrue(fixture.delegate.applied.isEmpty)
+          XCTAssertFalse(fixture.page.renderer.lineBusy)
+          try await fixture.page.assertRows(["0:0"])
+          try await fixture.assertControlsDisabled(false)
+        }
+      }
+
+      context("after sources or navigation invalidate a deletion confirmation") {
+        for path in ["file.txt", "other.txt"] {
+          it("ignores stale deletion approval before acting on \(path)",
+             using: actions(untracked: true)) {
+            fixture in
+            let sheet = try await fixture.openDiscard(rows: ["0:0", "0:1"])
+            let next = try await fixture.replaceSnapshot(path: path)
+
+            try await fixture.respond(to: sheet, with: .alertFirstButtonReturn)
+            XCTAssertTrue(fixture.delegate.applied.isEmpty)
+            XCTAssertFalse(fixture.page.renderer.lineBusy)
+            try await fixture.page.assertRows([])
+            try await fixture.select(["0:2"])
+            try await fixture.submit()
+            XCTAssertEqual(fixture.delegate.applied.count, 1)
+            XCTAssertEqual(fixture.delegate.applied.first?.snapshot.generation, next.generation)
+            XCTAssertEqual(fixture.delegate.applied.first?.snapshot.path, path)
+          }
         }
       }
     }
