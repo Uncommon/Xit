@@ -3,6 +3,8 @@
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
+  box-sizing: border-box;
+  padding: 0 6px;
   min-height: 30px;
   height: auto !important;
   white-space: nowrap;
@@ -24,22 +26,27 @@ button.hunkbutton, button.line-clear {
 }
 button:disabled { opacity: 0.45; }
 button[hidden] { display: none; }
-.line-count, .hidden-whitespace, .line-hint {
+.line-count, .hidden-whitespace {
   font-family: -apple-system;
   font-size: 11px;
 }
 .line-count { margin-right: auto; }
-.hidden-whitespace { margin-right: auto; padding-left: 4px; }
+.hidden-whitespace { margin-right: auto; }
 .line-count, .hidden-whitespace {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.line-hint { margin: 4px; -webkit-user-select: none; }
 [data-row][data-changed=true] > .old,
 [data-row][data-changed=true] > .new { cursor: default; }
-[data-row][data-changed=true] > .old:hover,
-[data-row][data-changed=true] > .new:hover { box-shadow: inset 0 0 0 1px var(--textColor); }
+[data-row][data-changed=true]:has(> .old:hover, > .new:hover) > .old {
+  box-shadow: inset 1px 0 var(--textColor),
+              inset 0 1px var(--textColor), inset 0 -1px var(--textColor);
+}
+[data-row][data-changed=true]:has(> .old:hover, > .new:hover) > .new {
+  box-shadow: inset -1px 0 var(--textColor),
+              inset 0 1px var(--textColor), inset 0 -1px var(--textColor);
+}
 [data-row].line-selected > .old,
 [data-row].line-selected > .new {
   background: Highlight;

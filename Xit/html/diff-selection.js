@@ -195,6 +195,10 @@
       if (capture.target.hasPointerCapture(capture.id)) {
         capture.target.releasePointerCapture(capture.id);
       }
+      if (capture.dragging) {
+        byID.get(focusID)?.querySelector(".gutter-control")
+          ?.focus({ preventScroll: true });
+      }
     } else if (textGesture) {
       const gesture = textGesture;
       textGesture = null;

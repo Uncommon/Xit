@@ -483,6 +483,17 @@ private final class LineSelectionWebFixture
         getSelection().removeAllRanges(); getSelection().addRange(range);
         target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 2, button: 0 }));
       };
+      window.testDrag = (first, last) => {
+        const start = document.querySelector(`[data-row="${first}"] .gutter-control`);
+        const end = document.querySelector(`[data-row="${last}"]`).getBoundingClientRect();
+        const rect = start.getBoundingClientRect();
+        const options = { bubbles: true, pointerId: 1, button: 0,
+                          clientY: rect.top + rect.height / 2 };
+        start.dispatchEvent(new PointerEvent('pointerdown', options));
+        options.clientY = end.top + end.height / 2;
+        document.dispatchEvent(new PointerEvent('pointermove', options));
+        document.dispatchEvent(new PointerEvent('pointerup', options));
+      };
       void 0;
       """)
     return snapshot
@@ -568,15 +579,18 @@ final class DiffSelectionWebTests: Rundown.TestCase
           using: pages
         ) { page in
           _ = try await page.load()
-          try await page.run(
-            """
-            const start = document.querySelector('[data-row="0:1"] .gutter-control');
-            start.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, pointerId:1, button:0}));
-            const end = document.querySelector('[data-row="0:5"]').getBoundingClientRect();
-            document.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, pointerId:1, clientY:end.top+3}));
-            document.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, pointerId:1, clientY:end.top+3}));
-            """)
+          try await page.run("testDrag('0:1', '0:5')")
           try await page.assertRows(["0:1", "0:2", "0:4", "0:5"])
+          let downwardFocus = try await page.web.evaluateJavaScript(
+            "document.activeElement.closest('[data-row]').dataset.row")
+            as? String
+          XCTAssertEqual(downwardFocus, "0:5")
+          try await page.run("testDrag('0:5', '0:1')")
+          try await page.assertRows(["0:1", "0:2", "0:4", "0:5"])
+          let upwardFocus = try await page.web.evaluateJavaScript(
+            "document.activeElement.closest('[data-row]').dataset.row")
+            as? String
+          XCTAssertEqual(upwardFocus, "0:1")
           try await page.run(
             "testGutter('0:1'); testGutter('0:5', true); testText('0:1', 0, '0:5', 1)"
           )
@@ -623,7 +637,7 @@ final class DiffSelectionWebTests: Rundown.TestCase
             try await page.web.evaluateJavaScript(
               "[...document.querySelectorAll('[data-line-action=stage]')].map(b => b.textContent)"
             ) as? [String]
-          XCTAssertEqual(labels, ["Stage Selected Lines", "Stage Selected Lines"])
+          XCTAssertEqual(labels, ["Stage Lines", "Stage Lines"])
           try await page.run(
             "document.querySelector('[data-hunk-header=\"0\"] .line-clear').click()"
           )
@@ -632,7 +646,7 @@ final class DiffSelectionWebTests: Rundown.TestCase
             try await page.web.evaluateJavaScript(
               "[...document.querySelectorAll('[data-line-action=stage]')].map(b => b.textContent)"
             ) as? [String]
-          XCTAssertEqual(after, ["Stage", "Stage Selected Lines"])
+          XCTAssertEqual(after, ["Stage", "Stage Lines"])
           try await page.run(
             "document.querySelector('[data-row=\"1:1\"] .gutter-control').dispatchEvent(new KeyboardEvent('keydown', {key:' ', code:'Space', bubbles:true}))"
           )

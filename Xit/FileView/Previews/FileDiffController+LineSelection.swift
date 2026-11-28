@@ -99,9 +99,7 @@ extension FileDiffController
     scrollY: Double = 0, restoreFocus: Bool = false
   ) -> String
   {
-    let hint = UIString.lineSelectionHint.rawValue.xmlEscaped
     var html = """
-      <p class='line-hint'>\(hint)</p>
       <div id='line-selection-status' class='line-status'
            role='status' aria-live='polite'></div>
       """
@@ -153,16 +151,16 @@ extension FileDiffController
     html += "<span class='line-count'></span>"
     html += """
       <button type='button' class='line-clear' hidden
-        aria-label='\(UIString.clearSelectedLines.rawValue.xmlEscaped)'>\
-      \(UIString.clear.rawValue.xmlEscaped)</button>
+        aria-label='\(UIString.deselectLinesInHunk.rawValue.xmlEscaped)'>\
+      \(UIString.deselect.rawValue.xmlEscaped)</button>
       """
     let actions: [(LineDiffAction, UIString, UIString)] =
       context == .workspace
       ? [
-        (.stage, .stage, .stageSelectedLines),
-        (.discard, .discard, .discardSelectedLines),
+        (.stage, .stage, .stageLines),
+        (.discard, .discard, .discardLines),
       ]
-      : [(.unstage, .unstage, .unstageSelectedLines)]
+      : [(.unstage, .unstage, .unstageLines)]
     for (action, whole, selected) in actions {
       let label = UIString.entireHunkAction(whole).rawValue.xmlEscaped
       html += """

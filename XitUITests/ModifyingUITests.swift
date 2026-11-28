@@ -465,7 +465,7 @@ final class LineSelectionUITests: Rundown.TestCase
           XCTAssertTrue(first.waitForExistence(timeout: 5))
           first.click()
           XCUIElement.perform(withKeyModifiers: .command) { second.click() }
-          let actions = fixture.lineAction("Stage Selected Lines")
+          let actions = fixture.lineAction("Stage Lines")
           XCTAssertEqual(actions.count, 2)
           actions.element(boundBy: 0).click()
           let expected = old.replacingOccurrences(
@@ -473,10 +473,10 @@ final class LineSelectionUITests: Rundown.TestCase
           fixture.expectIndex(expected, path: name)
           XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), new)
           XCTAssertTrue(
-            fixture.lineAction("Stage Selected Lines").firstMatch.waitForExistence(
+            fixture.lineAction("Stage Lines").firstMatch.waitForExistence(
               timeout: 5))
           XCTAssertEqual(
-            fixture.lineAction("Stage Selected Lines").count, 1,
+            fixture.lineAction("Stage Lines").count, 1,
             "the second hunk's selection must survive the first hunk's action")
           let staged = StagedFileList.fileRow(named: name)
           XCTAssertTrue(staged.waitForExistence(timeout: 5))
@@ -484,7 +484,7 @@ final class LineSelectionUITests: Rundown.TestCase
           let added = Window.window.webViews.checkBoxes["Added line 3"]
           XCTAssertTrue(added.waitForExistence(timeout: 5))
           added.click()
-          fixture.lineAction("Unstage Selected Lines").firstMatch.click()
+          fixture.lineAction("Unstage Lines").firstMatch.click()
           fixture.expectIndex(old, path: name)
           XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), new)
         }
@@ -503,7 +503,7 @@ final class LineSelectionUITests: Rundown.TestCase
           let second = Window.window.webViews.checkBoxes["Added line 2"]
           XCTAssertTrue(first.waitForExistence(timeout: 5))
           first.click()
-          fixture.lineAction("Discard Selected Lines").firstMatch.click()
+          fixture.lineAction("Discard Lines").firstMatch.click()
           let sheet = Window.window.sheets.firstMatch
           XCTAssertTrue(sheet.waitForExistence(timeout: 3))
           XCTAssertTrue(sheet.buttons["Discard"].exists)
@@ -512,11 +512,11 @@ final class LineSelectionUITests: Rundown.TestCase
           XCTAssertEqual(
             try String(contentsOf: url, encoding: .utf8), "one\ntwo\n")
           XCTAssertTrue(
-            fixture.lineAction("Discard Selected Lines").firstMatch.exists)
+            fixture.lineAction("Discard Lines").firstMatch.exists)
           XCUIElement.perform(withKeyModifiers: .command) { second.click() }
           XCTAssertTrue(
-            fixture.lineAction("Discard Selected Lines: 2").firstMatch.exists)
-          fixture.lineAction("Discard Selected Lines").firstMatch.click()
+            fixture.lineAction("Discard Lines: 2").firstMatch.exists)
+          fixture.lineAction("Discard Lines").firstMatch.click()
           XCTAssertTrue(sheet.waitForExistence(timeout: 3))
           XCTAssertTrue(sheet.buttons["Delete File"].exists)
           XCTAssertTrue(
@@ -525,7 +525,7 @@ final class LineSelectionUITests: Rundown.TestCase
             ).firstMatch.exists)
           sheet.buttons["Cancel"].click()
           XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
-          fixture.lineAction("Discard Selected Lines").firstMatch.click()
+          fixture.lineAction("Discard Lines").firstMatch.click()
           XCTAssertTrue(sheet.buttons["Delete File"].waitForExistence(timeout: 3))
           sheet.buttons["Delete File"].click()
           let deleted = XCTNSPredicateExpectation(
@@ -546,7 +546,7 @@ final class LineSelectionUITests: Rundown.TestCase
           let first = Window.window.webViews.checkBoxes["Added line 1"]
           XCTAssertTrue(first.waitForExistence(timeout: 5))
           first.click()
-          fixture.lineAction("Discard Selected Lines").firstMatch.click()
+          fixture.lineAction("Discard Lines").firstMatch.click()
           let sheet = Window.window.sheets.firstMatch
           XCTAssertTrue(sheet.waitForExistence(timeout: 3))
 
@@ -558,7 +558,7 @@ final class LineSelectionUITests: Rundown.TestCase
           XCTAssertTrue(sheet.waitForNonExistence(timeout: 3))
 
           added.click()
-          fixture.lineAction("Stage Selected Lines").firstMatch.click()
+          fixture.lineAction("Stage Lines").firstMatch.click()
           fixture.expectIndex("external\n", path: name)
           XCTAssertEqual(
             try String(contentsOf: url, encoding: .utf8),
@@ -614,12 +614,12 @@ final class LineSelectionUITests: Rundown.TestCase
           XitApp.typeKey("c", modifierFlags: .command)
           XCTAssertEqual(pasteboard.string(forType: .string), "one\ntwo")
           XCTAssertTrue(
-            fixture.lineAction("Stage Selected Lines: 2").firstMatch.exists)
+            fixture.lineAction("Stage Lines: 2").firstMatch.exists)
           firstText.doubleClick()
           XitApp.typeKey("c", modifierFlags: .command)
           XCTAssertEqual(pasteboard.string(forType: .string), "one")
           XCTAssertTrue(
-            fixture.lineAction("Stage Selected Lines: 2").firstMatch.exists)
+            fixture.lineAction("Stage Lines: 2").firstMatch.exists)
           firstText.rightClick()
           let copy = XitApp.menuItems["Copy"].firstMatch
           XCTAssertTrue(copy.waitForExistence(timeout: 3))
@@ -627,7 +627,7 @@ final class LineSelectionUITests: Rundown.TestCase
           XCTAssertEqual(pasteboard.string(forType: .string), "one")
           Window.window.webViews.staticTexts["three"].doubleClick()
           XCTAssertTrue(
-            fixture.lineAction("Stage Selected Lines: 1").firstMatch
+            fixture.lineAction("Stage Lines: 1").firstMatch
               .waitForExistence(timeout: 3))
           XitApp.typeKey("a", modifierFlags: .command)
           XitApp.typeKey("c", modifierFlags: .command)
@@ -635,7 +635,7 @@ final class LineSelectionUITests: Rundown.TestCase
             pasteboard.string(forType: .string)?
               .trimmingCharacters(in: .whitespacesAndNewlines), "one\ntwo\nthree")
           XCTAssertTrue(
-            fixture.lineAction("Stage Selected Lines: 3").firstMatch.exists)
+            fixture.lineAction("Stage Lines: 3").firstMatch.exists)
         }
       }
 
@@ -657,8 +657,17 @@ final class LineSelectionUITests: Rundown.TestCase
               thenDragTo:
                 third.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
           XCTAssertTrue(
-            fixture.lineAction("Stage Selected Lines: 3").firstMatch
+            fixture.lineAction("Stage Lines: 3").firstMatch
               .waitForExistence(timeout: 3))
+          XitApp.typeKey(.upArrow, modifierFlags: .shift)
+          XCTAssertTrue(fixture.lineAction("Stage Lines: 2").firstMatch.exists)
+
+          third.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .click(forDuration: 0.1, thenDragTo:
+              first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
+          XCTAssertTrue(fixture.lineAction("Stage Lines: 3").firstMatch.exists)
+          XitApp.typeKey(.downArrow, modifierFlags: .shift)
+          XCTAssertTrue(fixture.lineAction("Stage Lines: 2").firstMatch.exists)
         }
       }
     }

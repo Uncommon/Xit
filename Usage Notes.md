@@ -13,8 +13,9 @@ The push and pull commands currently only push or pull the current branch. Expan
 Select changed lines by clicking or dragging in the existing line-number gutter.
 A click replaces the selection, ⌘-click adds or removes a line, and Shift-click
 selects a range. ⌘-drag and ⌘-Shift-click add a range. Ranges can span hunks;
-unchanged context and newline annotations are skipped. Selected lines have a
-highlighted gutter and a subtle outline, with addition/deletion colors retained.
+unchanged context and newline annotations are skipped. A gutter drag leaves
+keyboard focus on its final selected line. Selected lines have a highlighted
+gutter and a subtle outline, with addition/deletion colors retained.
 
 Clicking or selecting text also selects the changed lines it touches. If that
 text is wholly within an existing line selection, the line selection stays as it
@@ -22,10 +23,10 @@ is, including selected lines elsewhere. Otherwise, it is replaced with the
 changed lines touched by the text selection. Native text highlighting and copying
 continue to work normally.
 
-Each hunk's buttons switch to **Stage Selected Lines**, **Unstage Selected
-Lines**, or **Discard Selected Lines** when that hunk contains selected lines.
-The count and actions apply only to that hunk. Hunks without selected lines keep
-their normal whole-hunk buttons. **Clear** clears only its hunk's selection.
+Each hunk's buttons switch to **Stage Lines**, **Unstage Lines**, or **Discard
+Lines** when that hunk contains selected lines. The count and actions apply only
+to that hunk. Hunks without selected lines keep their normal whole-hunk buttons.
+**Deselect** clears only its hunk's selection.
 After an action, that hunk's selection clears; selections elsewhere survive when
 their lines can still be identified reliably after refresh.
 
