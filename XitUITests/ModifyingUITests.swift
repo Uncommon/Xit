@@ -1,3 +1,4 @@
+import Rundown
 import XCTest
 import AppKit
 
@@ -377,9 +378,25 @@ class ModifyingUITests: XCTestCase
   }
 }
 
-extension ModifyingUITests
+@MainActor
+private final class LineSelectionUIFixture
 {
-  private func openLineSelectionFile(_ name: String) throws
+  let env: TestRepoEnvironment
+
+  init() throws
+  {
+    env = try XCTUnwrap(
+      TestRepoEnvironment(
+        .testApp,
+        testName: "LineSelection-" + UUID().uuidString))
+  }
+
+  func close()
+  {
+    XitApp.terminate()
+  }
+
+  func openLineSelectionFile(_ name: String) throws
   {
     env.open()
     XCTAssertTrue(Window.window.waitForExistence(timeout: 5))
@@ -389,187 +406,261 @@ extension ModifyingUITests
     row.click()
   }
 
-  private func lineAction(_ title: String) -> XCUIElementQuery
+  func lineAction(_ title: String) -> XCUIElementQuery
   {
-    Window.window.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title))
+    Window.window.webViews.buttons.matching(
+      NSPredicate(format: "label BEGINSWITH %@", title))
   }
 
-  private func expectIndex(_ expected: String, path: String,
-                           file: StaticString = #filePath, line: UInt = #line)
+  func expectIndex(
+    _ expected: String, path: String,
+    file: StaticString = #filePath, line: UInt = #line
+  )
   {
-    let updated = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in
-      (try? env.git.run(args: ["show", ":\(path)"])) == expected.trimmingCharacters(in: .newlines)
-    }, object: nil)
-    XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed, file: file, line: line)
-  }
-
-  func testDisjointLineStagingIsHunkScopedAndCanBeUnstaged() throws
-  {
-    let name = "line-selection.txt"
-    let url = env.repoURL.appendingPathComponent(name)
-    let old = (1...30).map { "line \($0)\n" }.joined()
-    let new = old.replacingOccurrences(of: "line 2\n", with: "first replacement\n")
-      .replacingOccurrences(of: "line 28\n", with: "second replacement\n")
-    try old.write(to: url, atomically: true, encoding: .utf8)
-    try env.git.run(args: ["add", name])
-    try env.git.run(args: ["-c", "user.name=Xit Tests", "-c", "user.email=xit@example.invalid",
-                           "commit", "-m", "line selection baseline"])
-    try new.write(to: url, atomically: true, encoding: .utf8)
-    try openLineSelectionFile(name)
-    let first = Window.window.webViews.checkBoxes["Added line 2"]
-    let second = Window.window.webViews.checkBoxes["Added line 28"]
-    XCTAssertTrue(first.waitForExistence(timeout: 5))
-    first.click()
-    XCUIElement.perform(withKeyModifiers: .command) { second.click() }
-    let actions = lineAction("Stage Selected Lines")
-    XCTAssertEqual(actions.count, 2)
-    actions.element(boundBy: 0).click()
-    let expected = old.replacingOccurrences(of: "line 2\n", with: "line 2\nfirst replacement\n")
-    expectIndex(expected, path: name)
-    XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), new)
-    XCTAssertTrue(lineAction("Stage Selected Lines").firstMatch.waitForExistence(timeout: 5))
-    XCTAssertEqual(lineAction("Stage Selected Lines").count, 1,
-                   "the second hunk's selection must survive the first hunk's action")
-    let staged = StagedFileList.fileRow(named: name)
-    XCTAssertTrue(staged.waitForExistence(timeout: 5))
-    staged.click()
-    let added = Window.window.webViews.checkBoxes["Added line 3"]
-    XCTAssertTrue(added.waitForExistence(timeout: 5))
-    added.click()
-    lineAction("Unstage Selected Lines").firstMatch.click()
-    expectIndex(old, path: name)
-    XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), new)
-  }
-
-  func testUntrackedLineDiscardCancelAndExplicitDeletion() throws
-  {
-    let name = "line-selection-untracked.txt"
-    let url = env.repoURL.appendingPathComponent(name)
-    try "one\ntwo\n".write(to: url, atomically: true, encoding: .utf8)
-    try openLineSelectionFile(name)
-    let first = Window.window.webViews.checkBoxes["Added line 1"]
-    let second = Window.window.webViews.checkBoxes["Added line 2"]
-    XCTAssertTrue(first.waitForExistence(timeout: 5))
-    first.click()
-    lineAction("Discard Selected Lines").firstMatch.click()
-    let sheet = Window.window.sheets.firstMatch
-    XCTAssertTrue(sheet.waitForExistence(timeout: 3))
-    XCTAssertTrue(sheet.buttons["Discard"].exists)
-    sheet.buttons["Cancel"].click()
-    XCTAssertTrue(sheet.waitForNonExistence(timeout: 3))
-    XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "one\ntwo\n")
-    XCTAssertTrue(lineAction("Discard Selected Lines").firstMatch.exists)
-    XCUIElement.perform(withKeyModifiers: .command) { second.click() }
-    XCTAssertTrue(lineAction("Discard Selected Lines: 2").firstMatch.exists)
-    lineAction("Discard Selected Lines").firstMatch.click()
-    XCTAssertTrue(sheet.waitForExistence(timeout: 3))
-    XCTAssertTrue(sheet.buttons["Delete File"].exists)
-    XCTAssertTrue(sheet.staticTexts.containing(NSPredicate(format: "value CONTAINS %@", name)).firstMatch.exists)
-    sheet.buttons["Cancel"].click()
-    XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
-    lineAction("Discard Selected Lines").firstMatch.click()
-    XCTAssertTrue(sheet.buttons["Delete File"].waitForExistence(timeout: 3))
-    sheet.buttons["Delete File"].click()
-    let deleted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-      !FileManager.default.fileExists(atPath: url.path)
-    }, object: nil)
-    XCTAssertEqual(XCTWaiter.wait(for: [deleted], timeout: 5), .completed)
+    let updated = XCTNSPredicateExpectation(
+      predicate: NSPredicate { [self] _, _ in
+        (try? env.git.run(args: ["show", ":\(path)"]))
+          == expected.trimmingCharacters(in: .newlines)
+      }, object: nil)
+    XCTAssertEqual(
+      XCTWaiter.wait(for: [updated], timeout: 5), .completed, file: file,
+      line: line)
   }
 }
 
-extension ModifyingUITests
+@MainActor
+final class LineSelectionUITests: Rundown.TestCase
 {
-  func testTextCopyPreservesContainedLineSelection() throws
+  private let repositories = MainActorFixture {
+    try LineSelectionUIFixture()
+  } cleanup: { fixture in
+    fixture.close()
+  }
+
+  func testSelectedLineActions() throws
   {
-    let name = "line-selection-copy.txt"
-    let url = env.repoURL.appendingPathComponent(name)
-    try "one\ntwo\nthree\n".write(to: url, atomically: true, encoding: .utf8)
-    try openLineSelectionFile(name)
-    let first = Window.window.webViews.checkBoxes["Added line 1"]
-    let second = Window.window.webViews.checkBoxes["Added line 2"]
-    XCTAssertTrue(first.waitForExistence(timeout: 5))
-    first.click()
-    let pasteboard = NSPasteboard.general
-    XitApp.typeKey(.downArrow, modifierFlags: .shift)
-    XitApp.typeKey(" ", modifierFlags: [])
-    XCTAssertEqual(String(describing: first.value ?? ""), "1")
-    XCTAssertEqual(String(describing: second.value ?? ""), "1")
-    let saved = pasteboard.pasteboardItems?.map { item -> NSPasteboardItem in
-      let copy = NSPasteboardItem()
-      for type in item.types {
-        if let data = item.data(forType: type) { copy.setData(data, forType: type) }
+    try spec("Selected-line workflows") {
+      context("with selected lines across hunks") {
+        it(
+          "stages only the action hunk and unstages its subset",
+          using: repositories
+        ) { fixture in
+          let name = "line-selection.txt"
+          let url = fixture.env.repoURL.appendingPathComponent(name)
+          let old = (1...30).map { "line \($0)\n" }.joined()
+          let new = old.replacingOccurrences(
+            of: "line 2\n", with: "first replacement\n"
+          )
+          .replacingOccurrences(of: "line 28\n", with: "second replacement\n")
+          try old.write(to: url, atomically: true, encoding: .utf8)
+          try fixture.env.git.run(args: ["add", name])
+          try fixture.env.git.run(args: [
+            "-c", "user.name=Xit Tests", "-c", "user.email=xit@example.invalid",
+            "commit", "-m", "line selection baseline",
+          ])
+          try new.write(to: url, atomically: true, encoding: .utf8)
+          try fixture.openLineSelectionFile(name)
+          let first = Window.window.webViews.checkBoxes["Added line 2"]
+          let second = Window.window.webViews.checkBoxes["Added line 28"]
+          XCTAssertTrue(first.waitForExistence(timeout: 5))
+          first.click()
+          XCUIElement.perform(withKeyModifiers: .command) { second.click() }
+          let actions = fixture.lineAction("Stage Selected Lines")
+          XCTAssertEqual(actions.count, 2)
+          actions.element(boundBy: 0).click()
+          let expected = old.replacingOccurrences(
+            of: "line 2\n", with: "line 2\nfirst replacement\n")
+          fixture.expectIndex(expected, path: name)
+          XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), new)
+          XCTAssertTrue(
+            fixture.lineAction("Stage Selected Lines").firstMatch.waitForExistence(
+              timeout: 5))
+          XCTAssertEqual(
+            fixture.lineAction("Stage Selected Lines").count, 1,
+            "the second hunk's selection must survive the first hunk's action")
+          let staged = StagedFileList.fileRow(named: name)
+          XCTAssertTrue(staged.waitForExistence(timeout: 5))
+          staged.click()
+          let added = Window.window.webViews.checkBoxes["Added line 3"]
+          XCTAssertTrue(added.waitForExistence(timeout: 5))
+          added.click()
+          fixture.lineAction("Unstage Selected Lines").firstMatch.click()
+          fixture.expectIndex(old, path: name)
+          XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), new)
+        }
       }
-      return copy
-    } ?? []
-    defer { pasteboard.clearContents(); pasteboard.writeObjects(saved) }
-    let firstText = Window.window.webViews.staticTexts["one"]
-    let secondText = Window.window.webViews.staticTexts["two"]
-    firstText.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
-      .click(forDuration: 0.1, thenDragTo:
-        secondText.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)))
-    XitApp.typeKey("c", modifierFlags: .command)
-    XCTAssertEqual(pasteboard.string(forType: .string), "one\ntwo")
-    XCTAssertTrue(lineAction("Stage Selected Lines: 2").firstMatch.exists)
-    firstText.doubleClick()
-    XitApp.typeKey("c", modifierFlags: .command)
-    XCTAssertEqual(pasteboard.string(forType: .string), "one")
-    XCTAssertTrue(lineAction("Stage Selected Lines: 2").firstMatch.exists)
-    firstText.rightClick()
-    let copy = XitApp.menuItems["Copy"].firstMatch
-    XCTAssertTrue(copy.waitForExistence(timeout: 3))
-    copy.click()
-    XCTAssertEqual(pasteboard.string(forType: .string), "one")
-    Window.window.webViews.staticTexts["three"].doubleClick()
-    XCTAssertTrue(lineAction("Stage Selected Lines: 1").firstMatch.waitForExistence(timeout: 3))
-    XitApp.typeKey("a", modifierFlags: .command)
-    XitApp.typeKey("c", modifierFlags: .command)
-    XCTAssertEqual(pasteboard.string(forType: .string)?
-      .trimmingCharacters(in: .whitespacesAndNewlines), "one\ntwo\nthree")
-    XCTAssertTrue(lineAction("Stage Selected Lines: 3").firstMatch.exists)
+
+      context("while discarding changes") {
+        it(
+          "preserves canceled selections and requires explicit file deletion",
+          using: repositories
+        ) { fixture in
+          let name = "line-selection-untracked.txt"
+          let url = fixture.env.repoURL.appendingPathComponent(name)
+          try "one\ntwo\n".write(to: url, atomically: true, encoding: .utf8)
+          try fixture.openLineSelectionFile(name)
+          let first = Window.window.webViews.checkBoxes["Added line 1"]
+          let second = Window.window.webViews.checkBoxes["Added line 2"]
+          XCTAssertTrue(first.waitForExistence(timeout: 5))
+          first.click()
+          fixture.lineAction("Discard Selected Lines").firstMatch.click()
+          let sheet = Window.window.sheets.firstMatch
+          XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+          XCTAssertTrue(sheet.buttons["Discard"].exists)
+          sheet.buttons["Cancel"].click()
+          XCTAssertTrue(sheet.waitForNonExistence(timeout: 3))
+          XCTAssertEqual(
+            try String(contentsOf: url, encoding: .utf8), "one\ntwo\n")
+          XCTAssertTrue(
+            fixture.lineAction("Discard Selected Lines").firstMatch.exists)
+          XCUIElement.perform(withKeyModifiers: .command) { second.click() }
+          XCTAssertTrue(
+            fixture.lineAction("Discard Selected Lines: 2").firstMatch.exists)
+          fixture.lineAction("Discard Selected Lines").firstMatch.click()
+          XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+          XCTAssertTrue(sheet.buttons["Delete File"].exists)
+          XCTAssertTrue(
+            sheet.staticTexts.containing(
+              NSPredicate(format: "value CONTAINS %@", name)
+            ).firstMatch.exists)
+          sheet.buttons["Cancel"].click()
+          XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+          fixture.lineAction("Discard Selected Lines").firstMatch.click()
+          XCTAssertTrue(sheet.buttons["Delete File"].waitForExistence(timeout: 3))
+          sheet.buttons["Delete File"].click()
+          let deleted = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+              !FileManager.default.fileExists(atPath: url.path)
+            }, object: nil)
+          XCTAssertEqual(XCTWaiter.wait(for: [deleted], timeout: 5), .completed)
+        }
+
+        it(
+          "allows new actions after an external edit invalidates confirmation",
+          using: repositories
+        ) { fixture in
+          let name = "line-selection-external.txt"
+          let url = fixture.env.repoURL.appendingPathComponent(name)
+          try "one\ntwo\n".write(to: url, atomically: true, encoding: .utf8)
+          try fixture.openLineSelectionFile(name)
+          let first = Window.window.webViews.checkBoxes["Added line 1"]
+          XCTAssertTrue(first.waitForExistence(timeout: 5))
+          first.click()
+          fixture.lineAction("Discard Selected Lines").firstMatch.click()
+          let sheet = Window.window.sheets.firstMatch
+          XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+
+          try "one\ntwo\nexternal\n".write(
+            to: url, atomically: true, encoding: .utf8)
+          let added = Window.window.webViews.checkBoxes["Added line 3"]
+          XCTAssertTrue(added.waitForExistence(timeout: 5))
+          sheet.buttons["Cancel"].click()
+          XCTAssertTrue(sheet.waitForNonExistence(timeout: 3))
+
+          added.click()
+          fixture.lineAction("Stage Selected Lines").firstMatch.click()
+          fixture.expectIndex("external\n", path: name)
+          XCTAssertEqual(
+            try String(contentsOf: url, encoding: .utf8),
+            "one\ntwo\nexternal\n")
+        }
+      }
+    }
   }
-}
 
-extension ModifyingUITests
-{
-  func testExternalEditDuringDiscardConfirmationAllowsLaterActions() throws
+  func testSelectionGestures() throws
   {
-    let name = "line-selection-external.txt"
-    let url = env.repoURL.appendingPathComponent(name)
-    try "one\ntwo\n".write(to: url, atomically: true, encoding: .utf8)
-    try openLineSelectionFile(name)
-    let first = Window.window.webViews.checkBoxes["Added line 1"]
-    XCTAssertTrue(first.waitForExistence(timeout: 5))
-    first.click()
-    lineAction("Discard Selected Lines").firstMatch.click()
-    let sheet = Window.window.sheets.firstMatch
-    XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+    try spec("Line-selection gestures") {
+      context("while selecting and copying text") {
+        it(
+          "preserves native copy and keyboard behavior with contained line selections",
+          using: repositories
+        ) { fixture in
+          let name = "line-selection-copy.txt"
+          let url = fixture.env.repoURL.appendingPathComponent(name)
+          try "one\ntwo\nthree\n".write(to: url, atomically: true, encoding: .utf8)
+          try fixture.openLineSelectionFile(name)
+          let first = Window.window.webViews.checkBoxes["Added line 1"]
+          let second = Window.window.webViews.checkBoxes["Added line 2"]
+          XCTAssertTrue(first.waitForExistence(timeout: 5))
+          first.click()
+          let pasteboard = NSPasteboard.general
+          XitApp.typeKey(.downArrow, modifierFlags: .shift)
+          XitApp.typeKey(" ", modifierFlags: [])
+          XCTAssertEqual(String(describing: first.value ?? ""), "1")
+          XCTAssertEqual(String(describing: second.value ?? ""), "1")
+          let saved =
+            pasteboard.pasteboardItems?.map { item -> NSPasteboardItem in
+              let copy = NSPasteboardItem()
+              for type in item.types {
+                if let data = item.data(forType: type) {
+                  copy.setData(data, forType: type)
+                }
+              }
+              return copy
+            } ?? []
+          defer {
+            pasteboard.clearContents()
+            pasteboard.writeObjects(saved)
+          }
+          let firstText = Window.window.webViews.staticTexts["one"]
+          let secondText = Window.window.webViews.staticTexts["two"]
+          firstText.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .click(
+              forDuration: 0.1,
+              thenDragTo:
+                secondText.coordinate(
+                  withNormalizedOffset: CGVector(dx: 1, dy: 0.5)))
+          XitApp.typeKey("c", modifierFlags: .command)
+          XCTAssertEqual(pasteboard.string(forType: .string), "one\ntwo")
+          XCTAssertTrue(
+            fixture.lineAction("Stage Selected Lines: 2").firstMatch.exists)
+          firstText.doubleClick()
+          XitApp.typeKey("c", modifierFlags: .command)
+          XCTAssertEqual(pasteboard.string(forType: .string), "one")
+          XCTAssertTrue(
+            fixture.lineAction("Stage Selected Lines: 2").firstMatch.exists)
+          firstText.rightClick()
+          let copy = XitApp.menuItems["Copy"].firstMatch
+          XCTAssertTrue(copy.waitForExistence(timeout: 3))
+          copy.click()
+          XCTAssertEqual(pasteboard.string(forType: .string), "one")
+          Window.window.webViews.staticTexts["three"].doubleClick()
+          XCTAssertTrue(
+            fixture.lineAction("Stage Selected Lines: 1").firstMatch
+              .waitForExistence(timeout: 3))
+          XitApp.typeKey("a", modifierFlags: .command)
+          XitApp.typeKey("c", modifierFlags: .command)
+          XCTAssertEqual(
+            pasteboard.string(forType: .string)?
+              .trimmingCharacters(in: .whitespacesAndNewlines), "one\ntwo\nthree")
+          XCTAssertTrue(
+            fixture.lineAction("Stage Selected Lines: 3").firstMatch.exists)
+        }
+      }
 
-    try "one\ntwo\nexternal\n".write(to: url, atomically: true, encoding: .utf8)
-    let added = Window.window.webViews.checkBoxes["Added line 3"]
-    XCTAssertTrue(added.waitForExistence(timeout: 5))
-    sheet.buttons["Cancel"].click()
-    XCTAssertTrue(sheet.waitForNonExistence(timeout: 3))
-
-    added.click()
-    lineAction("Stage Selected Lines").firstMatch.click()
-    expectIndex("external\n", path: name)
-    XCTAssertEqual(try String(contentsOf: url, encoding: .utf8),
-                   "one\ntwo\nexternal\n")
-  }
-
-  func testGutterDraggingSelectsChangedLineRange() throws
-  {
-    let name = "line-selection-drag.txt"
-    try "one\ntwo\nthree\n".write(to: env.repoURL.appendingPathComponent(name),
-                                   atomically: true, encoding: .utf8)
-    try openLineSelectionFile(name)
-    let first = Window.window.webViews.checkBoxes["Added line 1"]
-    let third = Window.window.webViews.checkBoxes["Added line 3"]
-    XCTAssertTrue(first.waitForExistence(timeout: 5))
-    first.click()
-    first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-      .click(forDuration: 0.1, thenDragTo:
-        third.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
-    XCTAssertTrue(lineAction("Stage Selected Lines: 3").firstMatch.waitForExistence(timeout: 3))
+      context("while dragging in the gutter") {
+        it("selects the changed-line range under the mouse", using: repositories) {
+          fixture in
+          let name = "line-selection-drag.txt"
+          try "one\ntwo\nthree\n".write(
+            to: fixture.env.repoURL.appendingPathComponent(name),
+            atomically: true, encoding: .utf8)
+          try fixture.openLineSelectionFile(name)
+          let first = Window.window.webViews.checkBoxes["Added line 1"]
+          let third = Window.window.webViews.checkBoxes["Added line 3"]
+          XCTAssertTrue(first.waitForExistence(timeout: 5))
+          first.click()
+          first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .click(
+              forDuration: 0.1,
+              thenDragTo:
+                third.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
+          XCTAssertTrue(
+            fixture.lineAction("Stage Selected Lines: 3").firstMatch
+              .waitForExistence(timeout: 3))
+        }
+      }
+    }
   }
 }

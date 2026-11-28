@@ -730,6 +730,7 @@
 			);
 			name = XitUITests;
 			packageProductDependencies = (
+				89230C4F2EE7845E00097E28 /* Rundown */,
 			);
 			productName = XitUITests;
 			productReference = C91727B323689F500023DC57 /* XitUITests.xctest */;
