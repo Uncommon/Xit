@@ -204,7 +204,8 @@ final class HistoryTableController: NSViewController,
   /// Refresh the table after its current history has been loaded.
   func finishReload(_ history: GitCommitHistory)
   {
-    guard self.history === history, !history.checkAbort()
+    guard self.history === history,
+          !history.checkAbort()
     else { return }
 
     tableView.reloadData()

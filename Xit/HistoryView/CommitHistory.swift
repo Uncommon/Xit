@@ -209,12 +209,20 @@ final class CommitHistory<C: Commit>: @unchecked Sendable
   private func processBatch()
   {
     Signpost.interval(.processBatches) {
-      while self.batchStart < min(self.withSync { self.batchTargetRow },
-                                  self.entries.count) {
+      // Check the target and mark the worker idle under the same lock, so a
+      // request cannot be accepted by a worker that has already decided to exit.
+      while self.withSync({
+        guard self.batchStart < min(self.batchTargetRow, self.entries.count)
+        else {
+          self.batchTargetRow = 0
+          return false
+        }
+
+        return true
+      }) {
         self.processNextConnectionBatch()
       }
     }
-    self.withSync { self.batchTargetRow = 0 }
   }
   
   /// Performs one batch of connection generation.

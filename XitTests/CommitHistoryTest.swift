@@ -1,3 +1,6 @@
+import Combine
+import RundownSwiftTesting
+import Testing
 import XCTest
 @testable import Xit
 
@@ -658,5 +661,134 @@ final class HistoryReloadTest: XCTestCase
     await fulfillment(of: [delivered], timeout: 5)
 
     XCTAssertFalse(controller.isViewLoaded)
+  }
+}
+
+
+/// Pauses a batch worker after its first batch's state update or target check.
+/// The first unlock publishes the cursor; the second follows the worker's
+/// continuation check.
+private final class BatchHandoffLock: NSRecursiveLock, @unchecked Sendable
+{
+  let reached = DispatchSemaphore(value: 0)
+  let resume = DispatchSemaphore(value: 0)
+  weak var history: TestCommitHistory?
+  let pauseOnUnlock: Int
+  private var completedBatchUnlocks = 0
+
+  init(history: TestCommitHistory, pauseOnUnlock: Int)
+  {
+    self.history = history
+    self.pauseOnUnlock = pauseOnUnlock
+    super.init()
+  }
+
+  override func unlock()
+  {
+    var pause = false
+
+    if history?.batchStart == 2 {
+      completedBatchUnlocks += 1
+      pause = completedBatchUnlocks == pauseOnUnlock
+    }
+    super.unlock()
+    if pause {
+      reached.signal()
+      _ = resume.wait(timeout: .now() + 10)
+    }
+  }
+}
+
+/// Holds synchronized worker state and signals for a batch handoff example.
+private final class BatchSchedulingFixture: @unchecked Sendable
+{
+  let history = TestCommitHistory()
+  let queue = TaskQueue(id: UUID().uuidString)
+  let handoff: BatchHandoffLock
+  private let completed = DispatchSemaphore(value: 0)
+  private var sink: AnyCancellable?
+
+  init(pauseOnUnlock: Int)
+  {
+    handoff = BatchHandoffLock(history: history, pauseOnUnlock: pauseOnUnlock)
+    history.syncMutex = handoff
+    history.batchSize = 2
+    history.appendCommits([
+      StringCommit(parentOIDs: ["b"], id: "a"),
+      StringCommit(parentOIDs: ["c"], id: "b"),
+      StringCommit(parentOIDs: ["d"], id: "c"),
+      StringCommit(parentOIDs: ["e"], id: "d"),
+      StringCommit(parentOIDs: ["f"], id: "e"),
+      StringCommit(parentOIDs: [], id: "f"),
+    ])
+    sink = queue.busyPublisher.dropFirst().sink { [completed, history] busy in
+      let processedAllRows = history.withSync {
+        history.batchStart == history.entries.count && history.batchTargetRow == 0
+      }
+
+      if !busy && processedAllRows {
+        completed.signal()
+      }
+    }
+  }
+
+  private func waitForSignal(_ signal: DispatchSemaphore) -> Bool
+  {
+    signal.wait(timeout: .now() + 5) == .success
+  }
+
+  func waitForHandoff() async -> Bool
+  {
+    await Task.detached {
+      self.waitForSignal(self.handoff.reached)
+    }.value
+  }
+
+  func waitForCompletion() async -> Bool
+  {
+    await Task.detached {
+      self.waitForSignal(self.completed)
+    }.value
+  }
+}
+
+struct HistoryBatchSchedulingTest: SwiftTestingSuite
+{
+  @Test
+  func batchRequests() async throws
+  {
+    try await spec("History batch scheduling") {
+      for pauseOnUnlock in [1, 2] {
+        let batches = AsyncFixture {
+          BatchSchedulingFixture(pauseOnUnlock: pauseOnUnlock)
+        } cleanup: { fixture in
+          fixture.handoff.resume.signal()
+        }
+        let timing = pauseOnUnlock == 1 ? "while processing" : "at worker exit"
+
+        it("processes the highest target requested \(timing)",
+           using: batches) { fixture in
+          fixture.history.processBatches(throughRow: 1, queue: fixture.queue)
+
+          let reachedHandoff = await fixture.waitForHandoff()
+
+          try #require(reachedHandoff)
+          fixture.history.processBatches(throughRow: 5, queue: fixture.queue)
+          fixture.history.processBatches(throughRow: 3, queue: fixture.queue)
+          fixture.handoff.resume.signal()
+
+          let completed = await fixture.waitForCompletion()
+
+          try #require(completed)
+          fixture.history.withSync {
+            #expect(fixture.history.batchStart == 6)
+            #expect(fixture.history.batchTargetRow == 0)
+            #expect(fixture.history.entries.allSatisfy { $0.dotOffset != nil })
+            #expect(fixture.history.entries.map { $0.lines.count }
+                    == [1, 2, 2, 2, 2, 1])
+          }
+        }
+      }
+    }
   }
 }
