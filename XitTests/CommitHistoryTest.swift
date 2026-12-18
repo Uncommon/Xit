@@ -588,3 +588,75 @@ class CommitHistoryTest: XCTestCase
     XCTAssertEqual(connections[7], [eToBB, cToBB, aaToBB])
   }
 }
+
+
+final class HistoryReloadTest: XCTestCase
+{
+  @MainActor
+  func testReplacementRetiresThePreviousHistory()
+  {
+    let controller = HistoryTableController()
+    let previous = controller.beginReload()
+
+    previous.batchStart = 500
+    previous.batchTargetRow = 1000
+
+    let replacement = controller.beginReload()
+
+    XCTAssertTrue(previous.checkAbort())
+    XCTAssertFalse(replacement.checkAbort())
+    XCTAssertTrue(controller.history === replacement)
+    XCTAssertFalse(previous === replacement)
+    XCTAssertEqual(replacement.batchStart, 0)
+    XCTAssertEqual(replacement.batchTargetRow, 0)
+    XCTAssertTrue(replacement.entries.isEmpty)
+    // Retiring the old model leaves its worker-owned state intact.
+    XCTAssertEqual(previous.batchStart, 500)
+    XCTAssertEqual(previous.batchTargetRow, 1000)
+  }
+
+  @MainActor
+  func testWalkResultsAreAcceptedOnlyForTheCurrentActiveHistory()
+  {
+    let controller = HistoryTableController()
+    let previous = controller.beginReload()
+    let current = controller.beginReload()
+
+    XCTAssertFalse(controller.publishCommits([], for: previous))
+    XCTAssertTrue(controller.publishCommits([], for: current))
+    current.abort()
+    XCTAssertFalse(controller.publishCommits([], for: current))
+  }
+
+  @MainActor
+  func testQueuedProgressFromReplacedHistoryIsIgnored() async
+  {
+    let controller = HistoryTableController()
+    let previous = controller.beginReload()
+    let delivered = expectation(description: "Queued progress delivered")
+
+    previous.reportProgress(start: 0, end: 500)
+    controller.beginReload()
+    DispatchQueue.main.async { delivered.fulfill() }
+    await fulfillment(of: [delivered], timeout: 5)
+
+    XCTAssertFalse(controller.isViewLoaded)
+  }
+
+  @MainActor
+  func testQueuedCompletionFromReplacedHistoryIsIgnored() async
+  {
+    let controller = HistoryTableController()
+    let previous = controller.beginReload()
+    let delivered = expectation(description: "Queued completion delivered")
+
+    DispatchQueue.main.async {
+      controller.finishReload(previous)
+      delivered.fulfill()
+    }
+    controller.beginReload()
+    await fulfillment(of: [delivered], timeout: 5)
+
+    XCTAssertFalse(controller.isViewLoaded)
+  }
+}

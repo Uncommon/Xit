@@ -22,15 +22,13 @@ final class HistoryTableController: NSViewController,
   @IBOutlet var contextMenu: NSMenu!
   
   var tableView: HistoryTableView { view as! HistoryTableView }
-  let history = GitCommitHistory()
+  private(set) var history = GitCommitHistory()
   var repository: any Repository
   { repoController?.repository as! (any Repository) }
   var sinks: [AnyCancellable] = []
   
   func finishLoad(repository: any Repository)
   {
-    history.repository = repository
-
     tableView.headerView?.menu = columnsMenu
     columnsMenu.delegate = self
     tableView.sizeFirstColumnToFit()
@@ -82,11 +80,6 @@ final class HistoryTableController: NSViewController,
     }
   
     tableView.setAccessibilityIdentifier("history")
-
-    history.postProgress = {
-      [weak self] (start, end) in
-      self?.batchFinished(start: start, end: end)
-    }
   }
   
   public override func viewWillDisappear()
@@ -101,17 +94,39 @@ final class HistoryTableController: NSViewController,
     tableView.reloadData()
   }
   
+  /// Replace the history model and retire work belonging to the previous load.
+  @discardableResult
+  func beginReload() -> GitCommitHistory
+  {
+    history.abort()
+
+    let history = GitCommitHistory()
+
+    self.history = history
+    history.postProgress = {
+      [weak self, weak history] (start, end) in
+      guard let history
+      else { return }
+
+      self?.batchFinished(start: start, end: end, history: history)
+    }
+    return history
+  }
+
   func loadHistory()
   {
-    let history = self.history
+    let history = beginReload()
     let repository = self.repository
-    weak let tableView = view as? NSTableView
-    
-    history.reset()
+
+    history.repository = repository
 
     let queue = Thread.syncOnMain { repoUIController?.queue }
 
     queue?.executeAsync {
+      [self] in
+      guard !history.checkAbort()
+      else { return }
+
       Signpost.intervalStart(.historyWalking, object: self)
       defer {
         Signpost.intervalEnd(.historyWalking, object: self)
@@ -134,71 +149,105 @@ final class HistoryTableController: NSViewController,
         }
       }
 
-      history.withSync {
-        history.appendCommits(walker.compactMap {
-          repository.commit(forOID: $0) as? GitCommit
-        })
-      }
-      
-      DispatchQueue.global(qos: .userInitiated).async {
-        // Get off the queue thread, but run this as a queue task so that
-        // progress will be displayed.
-        queue?.executeTask {
-          Signpost.interval(.connectCommits) {
-            history.processFirstBatch()
-          }
+      var commits: [GitCommit] = []
+
+      for oid in walker {
+        guard !history.checkAbort()
+        else { return }
+
+        if let commit = repository.commit(forOID: oid) as? GitCommit {
+          commits.append(commit)
         }
-        DispatchQueue.main.async {
+      }
+
+      // Transfer the completed array to the main queue without further mutation.
+      let loadedCommits = Box(commits)
+
+      DispatchQueue.main.async {
+        [weak self] in
+        guard let self,
+              let commits = loadedCommits.value,
+              self.publishCommits(commits, for: history)
+        else { return }
+
+        DispatchQueue.global(qos: .userInitiated).async {
           [weak self] in
-          tableView?.reloadData()
-          self?.ensureSelection()
+          guard !history.checkAbort()
+          else { return }
+
+          queue?.executeTask {
+            Signpost.interval(.connectCommits) {
+              history.processFirstBatch()
+            }
+          }
+          DispatchQueue.main.async {
+            [weak self] in
+            self?.finishReload(history)
+          }
         }
       }
     }
   }
-  
-  /// Notifier for history processing progress
-  /// - parameter start: Row where the batch started
-  /// - parameter end: Row where the batch ended
-  nonisolated
-  func batchFinished(start: Int, end: Int)
-  {
-    DispatchQueue.main.async {
-      [weak self] in
-      guard let tableView = self?.tableView
-      else { return }
-      
-      let batchRange = start..<end
-      let columnRange = 0..<tableView.tableColumns.count
-      var updateRange: ClosedRange<Int>?
-      
-      tableView.enumerateAvailableRowViews {
-        (rowView, row) in
-        guard batchRange.contains(row)
-        else { return }
-        
-        if let oldRange = updateRange {
-          let start = min(row, oldRange.lowerBound)
-          let end = max(row, oldRange.upperBound)
 
-          updateRange = start...end
-        }
-        else {
-          updateRange = row...row
-        }
-        
-        if let cellView = rowView.view(atColumn: 0) as? HistoryCellView {
-          cellView.needsUpdateConstraints = true
-          cellView.needsDisplay = true
-        }
-        else {
-          rowView.needsDisplay = true
-        }
+  /// Publish walked commits if their history is still current and active.
+  /// Return whether the commits were accepted for display.
+  func publishCommits(_ commits: [GitCommit], for history: GitCommitHistory)
+    -> Bool
+  {
+    guard self.history === history, !history.checkAbort()
+    else { return false }
+
+    history.appendCommits(commits)
+    return true
+  }
+
+  /// Refresh the table after its current history has been loaded.
+  func finishReload(_ history: GitCommitHistory)
+  {
+    guard self.history === history, !history.checkAbort()
+    else { return }
+
+    tableView.reloadData()
+    ensureSelection()
+  }
+
+  /// Refresh visible rows processed by the current history model.
+  func batchFinished(start: Int, end: Int, history: GitCommitHistory)
+  {
+    guard self.history === history, !history.checkAbort()
+    else { return }
+
+    let tableView = self.tableView
+    let batchRange = start..<end
+    let columnRange = 0..<tableView.tableColumns.count
+    var updateRange: ClosedRange<Int>?
+
+    tableView.enumerateAvailableRowViews {
+      (rowView, row) in
+      guard batchRange.contains(row)
+      else { return }
+
+      if let oldRange = updateRange {
+        let start = min(row, oldRange.lowerBound)
+        let end = max(row, oldRange.upperBound)
+
+        updateRange = start...end
       }
-      if let range = updateRange {
-        tableView.reloadData(forRowIndexes: IndexSet(integersIn: range),
-                             columnIndexes: IndexSet(integersIn: columnRange))
+      else {
+        updateRange = row...row
       }
+
+      if let cellView = rowView.view(atColumn: 0) as? HistoryCellView {
+        cellView.needsUpdateConstraints = true
+        cellView.needsDisplay = true
+      }
+      else {
+        rowView.needsDisplay = true
+      }
+    }
+    if let range = updateRange {
+      tableView.reloadData(forRowIndexes: IndexSet(integersIn: range),
+                           columnIndexes: IndexSet(integersIn: columnRange))
     }
   }
   
