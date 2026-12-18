@@ -172,9 +172,9 @@ final class CommitHistory<C: Commit>: @unchecked Sendable
     }
   }
   
+  /// Request processing of the first batch without rewinding existing work.
   public func processFirstBatch()
   {
-    batchStart = 0
     processBatches(throughRow: batchSize-1)
   }
   

@@ -758,6 +758,47 @@ struct HistoryBatchSchedulingTest: SwiftTestingSuite
   func batchRequests() async throws
   {
     try await spec("History batch scheduling") {
+      let batches = AsyncFixture {
+        BatchSchedulingFixture(pauseOnUnlock: 1)
+      } cleanup: { fixture in
+        fixture.handoff.resume.signal()
+      }
+
+      it("processes the initial batch of a fresh history",
+         using: batches) { fixture in
+        fixture.history.processFirstBatch()
+
+        let reachedHandoff = await fixture.waitForHandoff()
+
+        try #require(reachedHandoff)
+        fixture.history.withSync {
+          #expect(fixture.history.batchStart == 2)
+          #expect(fixture.history.entries.map { $0.lines.count }
+                  == [1, 2, 0, 0, 0, 0])
+        }
+      }
+
+      it("preserves graph progress when the initial request arrives late",
+         using: batches) { fixture in
+        fixture.history.processBatches(throughRow: 5, queue: fixture.queue)
+
+        let reachedHandoff = await fixture.waitForHandoff()
+
+        try #require(reachedHandoff)
+        fixture.history.processFirstBatch()
+        fixture.handoff.resume.signal()
+
+        let completed = await fixture.waitForCompletion()
+
+        try #require(completed)
+        fixture.history.withSync {
+          #expect(fixture.history.batchStart == 6)
+          #expect(fixture.history.processingConnections.isEmpty)
+          #expect(fixture.history.entries.map { $0.lines.count }
+                  == [1, 2, 2, 2, 2, 1])
+        }
+      }
+
       for pauseOnUnlock in [1, 2] {
         let batches = AsyncFixture {
           BatchSchedulingFixture(pauseOnUnlock: pauseOnUnlock)
