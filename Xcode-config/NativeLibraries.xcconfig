@@ -1,0 +1,8 @@
+HOMEBREW_ROOT = /usr/local
+HOMEBREW_ROOT[arch=arm64] = /opt/homebrew
+
+LIBSSH2_ARCHIVE = $(HOMEBREW_ROOT)/opt/libssh2/lib/libssh2.a
+LIBCRYPTO_ARCHIVE = $(HOMEBREW_ROOT)/opt/openssl@3/lib/libcrypto.a
+
+// Pass full archive paths so the linker cannot select Homebrew dylibs.
+OTHER_LDFLAGS = $(inherited) "$(LIBSSH2_ARCHIVE)" "$(LIBCRYPTO_ARCHIVE)"

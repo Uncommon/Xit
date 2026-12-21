@@ -10,10 +10,10 @@ fi
 # Xcode's Run Script phase doesn't seem to honor
 # ~/.MacOSX/environment.plist
 if [[ " $ARCHS " == *" arm64 "* ]]; then
-  HOMEBREW_ROOT="/opt/homebrew"
+  HOMEBREW_ROOT="${HOMEBREW_ROOT:-/opt/homebrew}"
   OPENSSL_DIR="openssl"
 else
-  HOMEBREW_ROOT="/usr/local"
+  HOMEBREW_ROOT="${HOMEBREW_ROOT:-/usr/local}"
   OPENSSL_DIR="openssl@3"
 fi
 PATH="${HOMEBREW_ROOT}/bin:$PATH"
