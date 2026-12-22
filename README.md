@@ -26,7 +26,7 @@ Xit began as a rewrite of GitX, born from a desire for a codebase that was easie
 
 # Roadmap
 
-The plan is to have a concrete 1.0 milestone to provide a good foundation and firm direction moving forward. Version 1.0 will simply be a starting point covering basic usage, plus some fun extras like the beginnigs of online service integration.
+The plan is to have a concrete 1.0 milestone to provide a good foundation and firm direction moving forward. Version 1.0 will simply be a starting point covering basic usage, plus some fun extras like the beginnings of online service integration.
 
 Plenty of advancements are on the post-1.0 list, like syntax highlighting and other diff view enhancements, file history, etc.
 
